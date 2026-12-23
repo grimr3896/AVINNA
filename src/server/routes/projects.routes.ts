@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { getStore } from '../db/index.ts';
 import { requireAuth, requireMcpScope, type AuthenticatedRequest } from '../middleware/auth.ts';
+import { idempotencyGuard } from '../middleware/idempotency.ts';
 
 const router = Router();
 const uuidSchema = z.string().uuid();
@@ -30,14 +31,20 @@ router.get('/', requireMcpScope('projects:read'), async (req: AuthenticatedReque
     const projects = await getStore().listProjects(req.authUser!.id);
     res.json({ projects });
   } catch (error) {
-    res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to list projects.' });
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Failed to list projects.',
+      code: 'DATABASE_ERROR',
+    });
   }
 });
 
-router.post('/', requireMcpScope('projects:write'), async (req: AuthenticatedRequest, res) => {
+router.post('/', requireMcpScope('projects:write'), idempotencyGuard(), async (req: AuthenticatedRequest, res) => {
   const parsed = createProjectSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid project data.' });
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Invalid project data.',
+      code: 'VALIDATION_ERROR',
+    });
     return;
   }
 
@@ -49,7 +56,10 @@ router.post('/', requireMcpScope('projects:write'), async (req: AuthenticatedReq
     });
     res.status(201).json({ project });
   } catch (error) {
-    res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to create project.' });
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Failed to create project.',
+      code: 'DATABASE_ERROR',
+    });
   }
 });
 
@@ -63,12 +73,15 @@ router.get('/:id', requireMcpScope('projects:read'), async (req: AuthenticatedRe
   try {
     const project = await getStore().getProject(req.authUser!.id, idCheck.data);
     if (!project) {
-      res.status(404).json({ error: 'Project not found.' });
+      res.status(404).json({ error: 'Project not found.', code: 'NOT_FOUND' });
       return;
     }
     res.json({ project });
   } catch (error) {
-    res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to load project.' });
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Failed to load project.',
+      code: 'DATABASE_ERROR',
+    });
   }
 });
 
@@ -81,24 +94,33 @@ router.patch('/:id', requireMcpScope('projects:write'), async (req: Authenticate
 
   const parsed = updateProjectSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid project update.' });
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Invalid project update.',
+      code: 'VALIDATION_ERROR',
+    });
     return;
   }
 
   if (Object.keys(parsed.data).length === 0) {
-    res.status(400).json({ error: 'At least one project field must be provided for update.' });
+    res.status(400).json({
+      error: 'At least one project field must be provided for update.',
+      code: 'EMPTY_UPDATE',
+    });
     return;
   }
 
   try {
     const project = await getStore().updateProject(req.authUser!.id, idCheck.data, parsed.data);
     if (!project) {
-      res.status(404).json({ error: 'Project not found.' });
+      res.status(404).json({ error: 'Project not found.', code: 'NOT_FOUND' });
       return;
     }
     res.json({ project });
   } catch (error) {
-    res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to update project.' });
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Failed to update project.',
+      code: 'DATABASE_ERROR',
+    });
   }
 });
 
@@ -112,12 +134,15 @@ router.delete('/:id', requireMcpScope('projects:write'), async (req: Authenticat
   try {
     const deleted = await getStore().deleteProject(req.authUser!.id, idCheck.data);
     if (!deleted) {
-      res.status(404).json({ error: 'Project not found.' });
+      res.status(404).json({ error: 'Project not found.', code: 'NOT_FOUND' });
       return;
     }
     res.json({ deleted: true });
   } catch (error) {
-    res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to delete project.' });
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Failed to delete project.',
+      code: 'DATABASE_ERROR',
+    });
   }
 });
 

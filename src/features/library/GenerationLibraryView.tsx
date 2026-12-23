@@ -19,10 +19,12 @@ import type { ImageStudioSeedPrompt } from '../image-studio/ImageStudioView.tsx'
 export function GenerationLibraryView({
   favoritesOnly = false,
   initialProjectId = '',
+  onProjectFilterChange,
   onRegenerateInStudio,
 }: {
   favoritesOnly?: boolean;
   initialProjectId?: string;
+  onProjectFilterChange?: (projectId: string) => void;
   onRegenerateInStudio: (seed: ImageStudioSeedPrompt) => void;
 }) {
   const queryClient = useQueryClient();
@@ -126,7 +128,11 @@ export function GenerationLibraryView({
             className="w-full sm:w-52"
             aria-label="Filter by project"
             value={projectFilter}
-            onChange={(e) => setProjectFilter(e.target.value)}
+            onChange={(e) => {
+              const nextId = e.target.value;
+              setProjectFilter(nextId);
+              onProjectFilterChange?.(nextId);
+            }}
           >
             <option value="">All Projects</option>
             {(projectsQuery.data?.projects ?? []).map((p) => (
@@ -188,6 +194,7 @@ export function GenerationLibraryView({
                 onClick={() => {
                   setSearch('');
                   setProjectFilter('');
+                  onProjectFilterChange?.('');
                 }}
               >
                 Clear Filters

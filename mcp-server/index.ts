@@ -7,7 +7,22 @@ import { z } from 'zod';
 dotenv.config();
 
 const MCP_PORT = Number(process.env.MCP_PORT || 3100);
-const AVINNA_API_URL = (process.env.AVINNA_API_URL || 'http://localhost:3000').replace(/\/$/, '');
+const RAW_AVINNA_URL = (process.env.AVINNA_API_URL || 'http://localhost:3000').replace(/\/$/, '');
+try {
+  const parsedApiUrl = new URL(RAW_AVINNA_URL);
+  if (parsedApiUrl.protocol !== 'http:' && parsedApiUrl.protocol !== 'https:') {
+    throw new Error('AVINNA_API_URL must use http:// or https://');
+  }
+} catch (error) {
+  console.error('[avinna-mcp] Invalid AVINNA_API_URL:', error instanceof Error ? error.message : String(error));
+  process.exit(1);
+}
+const AVINNA_API_URL = RAW_AVINNA_URL;
+
+const ALLOWED_ORIGINS = (process.env.MCP_ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((item) => item.trim())
+  .filter(Boolean);
 
 interface RateBucket {
   count: number;
@@ -20,6 +35,11 @@ function checkMcpRateLimit(clientKey: string, maxPerMinute = 60): boolean {
   const existing = mcpRateBuckets.get(clientKey);
   if (!existing || now >= existing.resetAt) {
     mcpRateBuckets.set(clientKey, { count: 1, resetAt: now + 60_000 });
+    if (mcpRateBuckets.size > 5000) {
+      for (const [k, v] of mcpRateBuckets.entries()) {
+        if (now >= v.resetAt) mcpRateBuckets.delete(k);
+      }
+    }
     return true;
   }
   if (existing.count >= maxPerMinute) return false;
@@ -329,6 +349,20 @@ app.get('/health', (_req, res) => {
 });
 
 app.all('/mcp', async (req: Request, res: Response) => {
+  const originHeader = req.headers.origin;
+  if (originHeader && ALLOWED_ORIGINS.length > 0) {
+    if (!ALLOWED_ORIGINS.includes(originHeader)) {
+      res.status(403).json({
+        jsonrpc: '2.0',
+        error: { code: -32003, message: 'Forbidden: Origin not in MCP_ALLOWED_ORIGINS.' },
+        id: null,
+      });
+      return;
+    }
+    res.setHeader('Access-Control-Allow-Origin', originHeader);
+    res.setHeader('Vary', 'Origin');
+  }
+
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     res.status(401).json({
@@ -359,7 +393,7 @@ app.all('/mcp', async (req: Request, res: Response) => {
     return;
   }
 
-  console.log(`[avinna-mcp] ${req.method} /mcp token=${token.slice(0, 14)}...`);
+  console.log(`[avinna-mcp] ${req.method} /mcp`);
 
   const server = createAvinnaMcpServer(token);
   const transport = new StreamableHTTPServerTransport({

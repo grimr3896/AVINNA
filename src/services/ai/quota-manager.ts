@@ -55,6 +55,10 @@ class QuotaManager {
   getDailyCount(providerId: ProviderSlug): number {
     return this.getOrInit(providerId).requestCountToday;
   }
+
+  resetForTesting(): void {
+    this.states.clear();
+  }
 }
 
 export const quotaManager = new QuotaManager();

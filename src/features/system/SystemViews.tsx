@@ -231,6 +231,19 @@ export function IntegrationsView() {
         message="All AI provider keys and database credentials are managed strictly on the server via environment variables and AI Studio Secrets. Browser clients never read or submit secret keys."
       />
 
+      {health?.configurationWarnings?.length ? (
+        <div className="space-y-2">
+          {health.configurationWarnings.map((warning, idx) => (
+            <InlineBanner
+              key={idx}
+              tone="warning"
+              title="Configuration Notice"
+              message={warning}
+            />
+          ))}
+        </div>
+      ) : null}
+
       {healthQuery.isError ? (
         <InlineBanner
           tone="error"

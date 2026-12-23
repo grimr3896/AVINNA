@@ -11,6 +11,7 @@ import {
 import { avinnaAiRouter, isValidImageMagicBytes } from '../../services/ai/router.ts';
 import { AvinnaAIError } from '../../services/ai/types.ts';
 import { requireAuth, requireMcpScope, type AuthenticatedRequest } from '../middleware/auth.ts';
+import { idempotencyGuard } from '../middleware/idempotency.ts';
 import { createRateLimiter } from '../middleware/rate-limit.ts';
 
 const router = Router();
@@ -64,7 +65,10 @@ router.get('/usage', requireAuth, requireMcpScope('models:read'), async (req: Au
     const logs = await getStore().listAiUsageLogs(req.authUser!.id, 50);
     res.json({ logs });
   } catch (error) {
-    res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to load AI usage logs.' });
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Failed to load AI usage logs.',
+      code: 'DATABASE_ERROR',
+    });
   }
 });
 
@@ -76,7 +80,10 @@ router.post(
   async (req: AuthenticatedRequest, res) => {
     const parsed = enhancePromptSchema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid prompt request.' });
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Invalid prompt request.',
+        code: 'VALIDATION_ERROR',
+      });
       return;
     }
 
@@ -252,10 +259,14 @@ router.post(
   requireAuth,
   requireMcpScope('generations:write'),
   aiLimiter,
+  idempotencyGuard(),
   async (req: AuthenticatedRequest, res) => {
     const parsed = generateImageSchema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid generation payload.' });
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Invalid generation payload.',
+        code: 'VALIDATION_ERROR',
+      });
       return;
     }
 
@@ -264,7 +275,10 @@ router.post(
       if (parsed.data.projectId) {
         const project = await store.getProject(req.authUser!.id, parsed.data.projectId);
         if (!project) {
-          res.status(404).json({ error: 'Selected project was not found or belongs to another account.' });
+          res.status(404).json({
+            error: 'Selected project was not found or belongs to another account.',
+            code: 'NOT_FOUND',
+          });
           return;
         }
       }
@@ -293,7 +307,10 @@ router.post(
         });
         return;
       }
-      res.status(500).json({ error: error instanceof Error ? error.message : 'Image generation failed.' });
+      res.status(500).json({
+        error: error instanceof Error ? error.message : 'Image generation failed.',
+        code: 'GENERATION_ERROR',
+      });
     }
   },
 );
@@ -320,7 +337,7 @@ router.get('/jobs/:id', requireAuth, requireMcpScope('generations:read'), async 
     const persisted = await getStore().getGeneration(req.authUser!.id, jobId);
 
     if (!inMemory && !persisted) {
-      res.status(404).json({ error: 'Generation job not found.' });
+      res.status(404).json({ error: 'Generation job not found.', code: 'NOT_FOUND' });
       return;
     }
 
@@ -339,7 +356,10 @@ router.get('/jobs/:id', requireAuth, requireMcpScope('generations:read'), async 
       generation: persisted,
     });
   } catch (error) {
-    res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to load generation job.' });
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Failed to load generation job.',
+      code: 'DATABASE_ERROR',
+    });
   }
 });
 

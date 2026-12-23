@@ -79,13 +79,31 @@ export class SupabaseStore implements AvinnaStore {
   private admin: SupabaseClient;
   private anon: SupabaseClient;
 
-  constructor(url: string, anonKey: string, serviceRoleKey: string) {
-    this.admin = createClient(url, serviceRoleKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
-    this.anon = createClient(url, anonKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
+  constructor(url: string, anonKey: string, serviceRoleKey: string, clientOverride?: SupabaseClient) {
+    this.admin =
+      clientOverride ??
+      createClient(url, serviceRoleKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+    this.anon =
+      clientOverride ??
+      createClient(url, anonKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+  }
+
+  private async resolveFreshAssetUrl(storageBucket: string, storagePath: string, fallbackUrl: string): Promise<string> {
+    if (storageBucket !== MEDIA_BUCKET || !storagePath) {
+      return fallbackUrl;
+    }
+    try {
+      const { data } = await this.admin.storage
+        .from(MEDIA_BUCKET)
+        .createSignedUrl(storagePath, 60 * 60 * 24 * 7);
+      return data?.signedUrl || fallbackUrl;
+    } catch {
+      return fallbackUrl;
+    }
   }
 
   async getOrCreateDefaultUser(): Promise<UserProfile> {
@@ -223,15 +241,20 @@ export class SupabaseStore implements AvinnaStore {
   }
 
   async updateProject(userId: string, projectId: string, input: UpdateProjectInput): Promise<Project | null> {
+    const updatePayload: Record<string, unknown> = {};
+    if (input.name !== undefined) updatePayload.name = input.name.trim();
+    if (input.description !== undefined) updatePayload.description = input.description.trim();
+    if (input.category !== undefined) updatePayload.category = input.category;
+    if (input.status !== undefined) updatePayload.status = input.status;
+    if (input.coverImageUrl !== undefined) updatePayload.cover_image_url = input.coverImageUrl;
+
+    if (Object.keys(updatePayload).length === 0) {
+      return this.getProject(userId, projectId);
+    }
+
     const { data, error } = await this.admin
       .from('projects')
-      .update({
-        ...(input.name !== undefined ? { name: input.name.trim() } : {}),
-        ...(input.description !== undefined ? { description: input.description.trim() } : {}),
-        ...(input.category !== undefined ? { category: input.category } : {}),
-        ...(input.status !== undefined ? { status: input.status } : {}),
-        ...(input.coverImageUrl !== undefined ? { cover_image_url: input.coverImageUrl } : {}),
-      })
+      .update(updatePayload)
       .eq('id', projectId)
       .eq('user_id', userId)
       .select('*')
@@ -248,6 +271,49 @@ export class SupabaseStore implements AvinnaStore {
       .eq('user_id', userId);
     if (error) throw new Error(error.message);
     return (count ?? 0) > 0;
+  }
+
+  private async mapGenerationRecord(
+    raw: Record<string, unknown>,
+    favIds: Set<string>,
+  ): Promise<GenerationRecord> {
+    const rawAssets = Array.isArray(raw.generation_assets) ? raw.generation_assets : [];
+    const assets = await Promise.all(
+      rawAssets.map(async (item) => {
+        const mapped = mapAssetRow(item as Record<string, unknown>);
+        const publicUrl = await this.resolveFreshAssetUrl(
+          mapped.storageBucket,
+          mapped.storagePath,
+          mapped.publicUrl,
+        );
+        return { ...mapped, publicUrl };
+      }),
+    );
+    const id = String(raw.id);
+    return {
+      id,
+      userId: String(raw.user_id),
+      projectId: raw.project_id ? String(raw.project_id) : null,
+      type: (raw.type as GenerationRecord['type']) ?? 'image',
+      status: (raw.status as GenerationRecord['status']) ?? 'pending',
+      prompt: String(raw.prompt),
+      enhancedPrompt: raw.enhanced_prompt ? String(raw.enhanced_prompt) : null,
+      negativePrompt: raw.negative_prompt ? String(raw.negative_prompt) : null,
+      providerId: raw.provider_id ? String(raw.provider_id) : null,
+      modelId: raw.model_id ? String(raw.model_id) : null,
+      aspectRatio: String(raw.aspect_ratio ?? '1:1'),
+      resolution: String(raw.resolution ?? '1024x1024'),
+      referenceImageUrl: raw.reference_image_url ? String(raw.reference_image_url) : null,
+      seed: typeof raw.seed === 'number' ? raw.seed : null,
+      errorCode: raw.error_code ? String(raw.error_code) : null,
+      errorMessage: raw.error_message ? String(raw.error_message) : null,
+      durationMs: typeof raw.duration_ms === 'number' ? raw.duration_ms : null,
+      metadata: (raw.metadata as Record<string, unknown>) ?? {},
+      assets,
+      isFavorite: favIds.has(id),
+      createdAt: String(raw.created_at),
+      updatedAt: String(raw.updated_at),
+    };
   }
 
   async listGenerations(
@@ -272,51 +338,39 @@ export class SupabaseStore implements AvinnaStore {
     const favIds = new Set((favRows ?? []).map((r) => String(r.generation_id)));
     const search = filters?.search?.trim().toLowerCase();
 
-    return (data ?? [])
-      .map((row) => {
-        const raw = row as Record<string, unknown>;
-        const assets = Array.isArray(raw.generation_assets)
-          ? raw.generation_assets.map((a) => mapAssetRow(a as Record<string, unknown>))
-          : [];
-        const id = String(raw.id);
-        return {
-          id,
-          userId: String(raw.user_id),
-          projectId: raw.project_id ? String(raw.project_id) : null,
-          type: (raw.type as GenerationRecord['type']) ?? 'image',
-          status: (raw.status as GenerationRecord['status']) ?? 'pending',
-          prompt: String(raw.prompt),
-          enhancedPrompt: raw.enhanced_prompt ? String(raw.enhanced_prompt) : null,
-          negativePrompt: raw.negative_prompt ? String(raw.negative_prompt) : null,
-          providerId: raw.provider_id ? String(raw.provider_id) : null,
-          modelId: raw.model_id ? String(raw.model_id) : null,
-          aspectRatio: String(raw.aspect_ratio ?? '1:1'),
-          resolution: String(raw.resolution ?? '1024x1024'),
-          referenceImageUrl: raw.reference_image_url ? String(raw.reference_image_url) : null,
-          seed: typeof raw.seed === 'number' ? raw.seed : null,
-          errorCode: raw.error_code ? String(raw.error_code) : null,
-          errorMessage: raw.error_message ? String(raw.error_message) : null,
-          durationMs: typeof raw.duration_ms === 'number' ? raw.duration_ms : null,
-          metadata: (raw.metadata as Record<string, unknown>) ?? {},
-          assets,
-          isFavorite: favIds.has(id),
-          createdAt: String(raw.created_at),
-          updatedAt: String(raw.updated_at),
-        } satisfies GenerationRecord;
-      })
-      .filter((gen) => {
-        if (filters?.favoritesOnly && !gen.isFavorite) return false;
-        if (search) {
-          const hay = `${gen.prompt} ${gen.enhancedPrompt ?? ''} ${gen.modelId ?? ''}`.toLowerCase();
-          if (!hay.includes(search)) return false;
-        }
-        return true;
-      });
+    const mapped = await Promise.all(
+      (data ?? []).map((row) => this.mapGenerationRecord(row as Record<string, unknown>, favIds)),
+    );
+
+    return mapped.filter((gen) => {
+      if (filters?.favoritesOnly && !gen.isFavorite) return false;
+      if (search) {
+        const hay = `${gen.prompt} ${gen.enhancedPrompt ?? ''} ${gen.modelId ?? ''}`.toLowerCase();
+        if (!hay.includes(search)) return false;
+      }
+      return true;
+    });
   }
 
   async getGeneration(userId: string, generationId: string): Promise<GenerationRecord | null> {
-    const items = await this.listGenerations(userId);
-    return items.find((item) => item.id === generationId) ?? null;
+    const [{ data, error }, { data: fav }] = await Promise.all([
+      this.admin
+        .from('generations')
+        .select('*, generation_assets(*)')
+        .eq('id', generationId)
+        .eq('user_id', userId)
+        .maybeSingle(),
+      this.admin
+        .from('favorites')
+        .select('id')
+        .eq('user_id', userId)
+        .eq('generation_id', generationId)
+        .maybeSingle(),
+    ]);
+    if (error) throw new Error(error.message);
+    if (!data) return null;
+    const favIds = new Set(fav ? [generationId] : []);
+    return this.mapGenerationRecord(data as Record<string, unknown>, favIds);
   }
 
   async createGeneration(input: CreateGenerationInput): Promise<GenerationRecord> {
@@ -373,6 +427,10 @@ export class SupabaseStore implements AvinnaStore {
     if (patch.durationMs !== undefined) updatePayload.duration_ms = patch.durationMs;
     if (patch.metadata !== undefined) updatePayload.metadata = patch.metadata;
 
+    if (Object.keys(updatePayload).length === 0) {
+      return this.getGeneration(userId, generationId);
+    }
+
     const { error } = await this.admin
       .from('generations')
       .update(updatePayload)
@@ -383,6 +441,16 @@ export class SupabaseStore implements AvinnaStore {
   }
 
   async addGenerationAsset(input: Omit<GenerationAsset, 'id' | 'createdAt'>): Promise<GenerationAsset> {
+    const { data: gen } = await this.admin
+      .from('generations')
+      .select('id')
+      .eq('id', input.generationId)
+      .eq('user_id', input.userId)
+      .maybeSingle();
+    if (!gen) {
+      throw new Error('Generation not found for asset attachment.');
+    }
+
     const { data, error } = await this.admin
       .from('generation_assets')
       .insert({
@@ -408,6 +476,13 @@ export class SupabaseStore implements AvinnaStore {
     if (!gen) return false;
     for (const asset of gen.assets) {
       await this.deleteStoredAsset(asset.storagePath);
+    }
+    const refStoragePath =
+      typeof gen.metadata?.referenceStoragePath === 'string'
+        ? gen.metadata.referenceStoragePath
+        : null;
+    if (refStoragePath) {
+      await this.deleteStoredAsset(refStoragePath);
     }
     const { error } = await this.admin
       .from('generations')
@@ -449,6 +524,41 @@ export class SupabaseStore implements AvinnaStore {
     return { isFavorite: true };
   }
 
+  private async mapCharacterRow(raw: Record<string, unknown>): Promise<CharacterRecord> {
+    const rawRefs = Array.isArray(raw.character_references) ? raw.character_references : [];
+    const references: CharacterReference[] = await Promise.all(
+      rawRefs.map(async (r) => {
+        const refRow = r as Record<string, unknown>;
+        const storagePath = String(refRow.storage_path);
+        const fallbackUrl = String(refRow.public_url);
+        const publicUrl = await this.resolveFreshAssetUrl(MEDIA_BUCKET, storagePath, fallbackUrl);
+        return {
+          id: String(refRow.id),
+          characterId: String(refRow.character_id),
+          userId: String(refRow.user_id),
+          storagePath,
+          publicUrl,
+          caption: String(refRow.caption ?? ''),
+          createdAt: String(refRow.created_at),
+        };
+      }),
+    );
+    return {
+      id: String(raw.id),
+      userId: String(raw.user_id),
+      projectId: raw.project_id ? String(raw.project_id) : null,
+      name: String(raw.name),
+      archetype: String(raw.archetype ?? ''),
+      description: String(raw.description ?? ''),
+      visualTraits: String(raw.visual_traits ?? ''),
+      consistencyStatus:
+        (raw.consistency_status as CharacterRecord['consistencyStatus']) ?? 'draft_foundation',
+      references,
+      createdAt: String(raw.created_at),
+      updatedAt: String(raw.updated_at),
+    };
+  }
+
   async listCharacters(userId: string): Promise<CharacterRecord[]> {
     const { data, error } = await this.admin
       .from('characters')
@@ -457,39 +567,18 @@ export class SupabaseStore implements AvinnaStore {
       .order('created_at', { ascending: false });
     if (error) throw new Error(error.message);
 
-    return (data ?? []).map((row) => {
-      const raw = row as Record<string, unknown>;
-      const references: CharacterReference[] = Array.isArray(raw.character_references)
-        ? raw.character_references.map((r) => ({
-            id: String(r.id),
-            characterId: String(r.character_id),
-            userId: String(r.user_id),
-            storagePath: String(r.storage_path),
-            publicUrl: String(r.public_url),
-            caption: String(r.caption ?? ''),
-            createdAt: String(r.created_at),
-          }))
-        : [];
-      return {
-        id: String(raw.id),
-        userId: String(raw.user_id),
-        projectId: raw.project_id ? String(raw.project_id) : null,
-        name: String(raw.name),
-        archetype: String(raw.archetype ?? ''),
-        description: String(raw.description ?? ''),
-        visualTraits: String(raw.visual_traits ?? ''),
-        consistencyStatus:
-          (raw.consistency_status as CharacterRecord['consistencyStatus']) ?? 'draft_foundation',
-        references,
-        createdAt: String(raw.created_at),
-        updatedAt: String(raw.updated_at),
-      };
-    });
+    return Promise.all((data ?? []).map((row) => this.mapCharacterRow(row as Record<string, unknown>)));
   }
 
   async getCharacter(userId: string, characterId: string): Promise<CharacterRecord | null> {
-    const chars = await this.listCharacters(userId);
-    return chars.find((c) => c.id === characterId) ?? null;
+    const { data, error } = await this.admin
+      .from('characters')
+      .select('*, character_references(*)')
+      .eq('id', characterId)
+      .eq('user_id', userId)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    return data ? this.mapCharacterRow(data as Record<string, unknown>) : null;
   }
 
   async createCharacter(
@@ -533,6 +622,10 @@ export class SupabaseStore implements AvinnaStore {
     if (patch.visualTraits !== undefined) updatePayload.visual_traits = patch.visualTraits.trim();
     if (patch.consistencyStatus !== undefined) updatePayload.consistency_status = patch.consistencyStatus;
 
+    if (Object.keys(updatePayload).length === 0) {
+      return this.getCharacter(userId, characterId);
+    }
+
     const { error } = await this.admin
       .from('characters')
       .update(updatePayload)
@@ -547,6 +640,16 @@ export class SupabaseStore implements AvinnaStore {
     characterId: string,
     input: { storagePath: string; publicUrl: string; caption: string },
   ): Promise<CharacterReference> {
+    const { data: char } = await this.admin
+      .from('characters')
+      .select('id')
+      .eq('id', characterId)
+      .eq('user_id', userId)
+      .maybeSingle();
+    if (!char) {
+      throw new Error('Character not found.');
+    }
+
     const { data, error } = await this.admin
       .from('character_references')
       .insert({
@@ -771,7 +874,12 @@ export class SupabaseStore implements AvinnaStore {
   }
 
   async deleteStoredAsset(storagePath: string): Promise<void> {
-    await this.admin.storage.from(MEDIA_BUCKET).remove([storagePath]);
+    if (!storagePath) return;
+    try {
+      await this.admin.storage.from(MEDIA_BUCKET).remove([storagePath]);
+    } catch {
+      // Gracefully ignore missing remote asset during cleanup
+    }
   }
 
   resolveLocalAssetPath(): string | null {

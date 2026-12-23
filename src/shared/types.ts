@@ -52,6 +52,7 @@ export interface GenerationAsset {
   height: number | null;
   fileSizeBytes: number;
   isPrimary: boolean;
+  fileExists?: boolean;
   createdAt: string;
 }
 
@@ -117,6 +118,7 @@ export interface CharacterReference {
   storagePath: string;
   publicUrl: string;
   caption: string;
+  fileExists?: boolean;
   createdAt: string;
 }
 
@@ -167,4 +169,5 @@ export interface SystemCapabilities {
   providers: AIProviderStatus[];
   ffmpegAvailable: boolean;
   mcpEndpointUrl: string;
+  configurationWarnings?: string[];
 }

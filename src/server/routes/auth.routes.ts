@@ -23,7 +23,10 @@ router.get('/me', requireAuth, async (req: AuthenticatedRequest, res) => {
 router.patch('/profile', requireAuth, requireInteractiveUser, async (req: AuthenticatedRequest, res) => {
   const parsed = updateProfileSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid profile update.' });
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Invalid profile update.',
+      code: 'VALIDATION_ERROR',
+    });
     return;
   }
 
@@ -32,7 +35,10 @@ router.patch('/profile', requireAuth, requireInteractiveUser, async (req: Authen
     const updated = await store.updateProfile(req.authUser!.id, parsed.data);
     res.json({ user: updated });
   } catch (error) {
-    res.status(400).json({ error: error instanceof Error ? error.message : 'Update failed.' });
+    res.status(400).json({
+      error: error instanceof Error ? error.message : 'Update failed.',
+      code: 'PROFILE_UPDATE_FAILED',
+    });
   }
 });
 

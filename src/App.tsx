@@ -5,8 +5,10 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { Compass } from 'lucide-react';
 import { getRouteMeta, StudioShell, type AvinnaRoute } from './components/layout/StudioShell.tsx';
 import { ErrorBoundary } from './components/ui/ErrorBoundary.tsx';
+import { Button, EmptyState } from './components/ui/primitives.tsx';
 import { AuthProvider, useAuth } from './context/AuthContext.tsx';
 import { CharacterStudioView } from './features/characters/CharacterStudioView.tsx';
 import {
@@ -46,18 +48,30 @@ const VALID_ROUTES = new Set<AvinnaRoute>([
   '/system/settings',
 ]);
 
-function readLocationState(): { route: AvinnaRoute; projectId: string } {
+function readLocationState(): {
+  route: AvinnaRoute;
+  projectId: string;
+  isUnknownRoute: boolean;
+  unknownPath: string;
+} {
   if (typeof window === 'undefined') {
-    return { route: '/studio', projectId: '' };
+    return { route: '/studio', projectId: '', isUnknownRoute: false, unknownPath: '' };
   }
-  const pathname = window.location.pathname.replace(/\/+$/, '') || '/studio';
-  const normalized = pathname === '' || pathname === '/' ? '/studio' : pathname;
-  const route = VALID_ROUTES.has(normalized as AvinnaRoute)
-    ? (normalized as AvinnaRoute)
-    : '/studio';
+  const rawPathname = window.location.pathname;
+  const trimmed = rawPathname.replace(/\/+$/, '');
+  const normalized = trimmed === '' || trimmed === '/' ? '/studio' : trimmed;
+  const isKnown = VALID_ROUTES.has(normalized as AvinnaRoute);
+  const route = isKnown ? (normalized as AvinnaRoute) : '/studio';
   const params = new URLSearchParams(window.location.search);
-  const projectId = route === '/library' ? params.get('project') ?? '' : '';
-  return { route, projectId };
+  const projectId =
+    route === '/library' || route === '/favorites' ? (params.get('project') ?? '') : '';
+
+  return {
+    route,
+    projectId,
+    isUnknownRoute: !isKnown,
+    unknownPath: isKnown ? '' : rawPathname,
+  };
 }
 
 const queryClient = new QueryClient({
@@ -74,17 +88,20 @@ function AvinnaWorkspace() {
   const initial = readLocationState();
   const [route, setRoute] = useState<AvinnaRoute>(initial.route);
   const [libraryProjectId, setLibraryProjectId] = useState<string>(initial.projectId);
+  const [unknownPath, setUnknownPath] = useState<string>(initial.unknownPath);
   const [imageSeed, setImageSeed] = useState<ImageStudioSeedPrompt | null>(null);
 
   const navigate = useCallback((nextRoute: AvinnaRoute, opts?: { projectId?: string }) => {
-    const targetProject = nextRoute === '/library' ? (opts?.projectId ?? '') : '';
+    const keepsProject = nextRoute === '/library' || nextRoute === '/favorites';
+    const targetProject = keepsProject ? (opts?.projectId ?? '') : '';
     setRoute(nextRoute);
     setLibraryProjectId(targetProject);
+    setUnknownPath('');
 
     if (typeof window !== 'undefined') {
       const targetUrl =
-        nextRoute === '/library' && targetProject
-          ? `/library?project=${encodeURIComponent(targetProject)}`
+        keepsProject && targetProject
+          ? `${nextRoute}?project=${encodeURIComponent(targetProject)}`
           : nextRoute;
       if (`${window.location.pathname}${window.location.search}` !== targetUrl) {
         window.history.pushState({ route: nextRoute, projectId: targetProject }, '', targetUrl);
@@ -93,20 +110,40 @@ function AvinnaWorkspace() {
     }
   }, []);
 
+  const syncProjectQuery = useCallback(
+    (projectId: string) => {
+      setLibraryProjectId(projectId);
+      if (typeof window !== 'undefined' && (route === '/library' || route === '/favorites')) {
+        const targetUrl = projectId
+          ? `${route}?project=${encodeURIComponent(projectId)}`
+          : route;
+        if (`${window.location.pathname}${window.location.search}` !== targetUrl) {
+          window.history.replaceState({ route, projectId }, '', targetUrl);
+        }
+      }
+    },
+    [route],
+  );
+
   useEffect(() => {
     const handlePopState = () => {
       const next = readLocationState();
       setRoute(next.route);
       setLibraryProjectId(next.projectId);
+      setUnknownPath(next.unknownPath);
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
   useEffect(() => {
+    if (unknownPath) {
+      document.title = 'Page Not Found — AVINNA';
+      return;
+    }
     const meta = getRouteMeta(route);
     document.title = `${meta.label} — AVINNA`;
-  }, [route]);
+  }, [route, unknownPath]);
 
   const handleOpenProjectLibrary = useCallback(
     (projectId: string) => {
@@ -124,6 +161,26 @@ function AvinnaWorkspace() {
   );
 
   const renderRoute = () => {
+    if (unknownPath) {
+      return (
+        <EmptyState
+          icon={<Compass className="w-5 h-5" />}
+          title="Route Not Found"
+          description={`The workspace path "${unknownPath}" does not match a registered AVINNA studio view.`}
+          action={
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <Button variant="primary" onClick={() => navigate('/studio')}>
+                Return to Creative Studio
+              </Button>
+              <Button variant="secondary" onClick={() => navigate('/projects')}>
+                Open Projects
+              </Button>
+            </div>
+          }
+        />
+      );
+    }
+
     switch (route) {
       case '/studio':
         return (
@@ -137,8 +194,9 @@ function AvinnaWorkspace() {
       case '/library':
         return (
           <GenerationLibraryView
-            key={`lib-${libraryProjectId}`}
+            key="library"
             initialProjectId={libraryProjectId}
+            onProjectFilterChange={syncProjectQuery}
             onRegenerateInStudio={handleRegenerateInStudio}
           />
         );
@@ -147,6 +205,8 @@ function AvinnaWorkspace() {
           <GenerationLibraryView
             key="favorites"
             favoritesOnly
+            initialProjectId={libraryProjectId}
+            onProjectFilterChange={syncProjectQuery}
             onRegenerateInStudio={handleRegenerateInStudio}
           />
         );
@@ -187,7 +247,10 @@ function AvinnaWorkspace() {
       userEmail={user.email}
       userName={user.displayName}
     >
-      <ErrorBoundary key={route} onReset={() => navigate('/studio')}>
+      <ErrorBoundary
+        key={`${route}:${unknownPath}`}
+        onReset={() => navigate('/studio')}
+      >
         {renderRoute()}
       </ErrorBoundary>
     </StudioShell>

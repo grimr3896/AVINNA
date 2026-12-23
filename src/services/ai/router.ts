@@ -55,15 +55,16 @@ function selectCandidateModels(requestedModelId?: string): AIModelDefinition[] {
     return [exact];
   }
 
-  // Auto-route: prioritize Cloudflare Workers AI first, then configured free alternatives
+  // Auto-route: honor optional AI_DEFAULT_IMAGE_PROVIDER env hint if configured, else prioritize Cloudflare then other configured free providers
   const configured = models.filter((m) => m.isAvailable);
   if (configured.length > 0) {
+    const preferredProvider = process.env.AI_DEFAULT_IMAGE_PROVIDER?.trim() || 'cloudflare';
     return [
-      ...configured.filter((m) => m.providerId === 'cloudflare'),
-      ...configured.filter((m) => m.providerId !== 'cloudflare'),
+      ...configured.filter((m) => m.providerId === preferredProvider),
+      ...configured.filter((m) => m.providerId !== preferredProvider),
     ];
   }
-  // Fall back to default Cloudflare entry so a clear PROVIDER_NOT_CONFIGURED error is raised
+  // Fall back to default registered entry so a clear PROVIDER_NOT_CONFIGURED error is raised
   return models.slice(0, 1);
 }
 
@@ -174,6 +175,7 @@ export class AvinnaAIRouter {
 
     let refDecoded: { buffer: Buffer; mimeType: string } | null = null;
     let savedRefUrl: string | null = null;
+    let savedRefStoragePath: string | null = null;
     if (input.referenceImageDataUrl) {
       refDecoded = decodeReferenceDataUrl(input.referenceImageDataUrl);
       if (refDecoded) {
@@ -186,26 +188,37 @@ export class AvinnaAIRouter {
           buffer: refDecoded.buffer,
         });
         savedRefUrl = refAsset.publicUrl;
+        savedRefStoragePath = refAsset.storagePath;
       }
     }
 
-    await store.createGeneration({
-      id: generationId,
-      userId: input.userId,
-      projectId: input.projectId,
-      type: 'image',
-      status: 'processing',
-      prompt: input.prompt,
-      enhancedPrompt: input.enhancedPrompt ?? null,
-      negativePrompt: input.negativePrompt ?? null,
-      providerId: primaryModel?.providerId ?? 'cloudflare',
-      modelId: primaryModel?.id ?? null,
-      aspectRatio: input.aspectRatio,
-      resolution: `${width}x${height}`,
-      referenceImageUrl: savedRefUrl,
-      seed: input.seed ?? null,
-      metadata: { requestedModelId: input.modelId ?? 'auto' },
-    });
+    try {
+      await store.createGeneration({
+        id: generationId,
+        userId: input.userId,
+        projectId: input.projectId,
+        type: 'image',
+        status: 'processing',
+        prompt: input.prompt,
+        enhancedPrompt: input.enhancedPrompt ?? null,
+        negativePrompt: input.negativePrompt ?? null,
+        providerId: primaryModel?.providerId ?? 'cloudflare',
+        modelId: primaryModel?.id ?? null,
+        aspectRatio: input.aspectRatio,
+        resolution: `${width}x${height}`,
+        referenceImageUrl: savedRefUrl,
+        seed: input.seed ?? null,
+        metadata: {
+          requestedModelId: input.modelId ?? 'auto',
+          ...(savedRefStoragePath ? { referenceStoragePath: savedRefStoragePath } : {}),
+        },
+      });
+    } catch (error) {
+      if (savedRefStoragePath) {
+        await store.deleteStoredAsset(savedRefStoragePath);
+      }
+      throw error;
+    }
 
     generationQueue.register({
       id: generationId,

@@ -52,10 +52,6 @@ interface LocalDatabaseState {
   aiUsageLogs: AIUsageLogRecord[];
 }
 
-const DATA_ROOT = path.resolve(process.cwd(), 'data');
-const DB_FILE = path.join(DATA_ROOT, 'avinna-store.json');
-const UPLOADS_ROOT = path.join(DATA_ROOT, 'uploads');
-
 function emptyState(): LocalDatabaseState {
   return {
     users: [],
@@ -70,11 +66,6 @@ function emptyState(): LocalDatabaseState {
   };
 }
 
-function ensureDirectories(): void {
-  fs.mkdirSync(DATA_ROOT, { recursive: true });
-  fs.mkdirSync(UPLOADS_ROOT, { recursive: true });
-}
-
 function sanitizeUser(user: StoredUser): UserProfile {
   const { passwordHash: _ignored, ...profile } = user;
   return profile;
@@ -84,36 +75,64 @@ export class LocalFileStore implements AvinnaStore {
   readonly backendName = 'local_file_store' as const;
   readonly storageName = 'local_disk_storage' as const;
   readonly authMode = 'avinna_session_auth' as const;
+  private readonly dataRoot: string;
+  private readonly dbFile: string;
+  private readonly uploadsRoot: string;
   private state: LocalDatabaseState;
 
-  constructor() {
-    ensureDirectories();
+  constructor(dataDir?: string) {
+    this.dataRoot = path.resolve(dataDir || process.env.AVINNA_DATA_DIR?.trim() || path.join(process.cwd(), 'data'));
+    this.dbFile = path.join(this.dataRoot, 'avinna-store.json');
+    this.uploadsRoot = path.join(this.dataRoot, 'uploads');
+    this.ensureDirectories();
     this.state = this.loadFromDisk();
   }
 
+  private ensureDirectories(): void {
+    fs.mkdirSync(this.dataRoot, { recursive: true });
+    fs.mkdirSync(this.uploadsRoot, { recursive: true });
+  }
+
   private loadFromDisk(): LocalDatabaseState {
-    if (!fs.existsSync(DB_FILE)) {
+    if (!fs.existsSync(this.dbFile)) {
       const initial = emptyState();
-      fs.writeFileSync(DB_FILE, JSON.stringify(initial, null, 2), 'utf8');
+      fs.writeFileSync(this.dbFile, JSON.stringify(initial, null, 2), 'utf8');
       return initial;
     }
     try {
-      const raw = fs.readFileSync(DB_FILE, 'utf8');
+      const raw = fs.readFileSync(this.dbFile, 'utf8');
+      if (!raw.trim()) {
+        return emptyState();
+      }
       const parsed = JSON.parse(raw) as Partial<LocalDatabaseState>;
       return {
         ...emptyState(),
         ...parsed,
       };
-    } catch {
+    } catch (error) {
+      // Preserve corrupted store file for forensic recovery before re-initializing
+      const backupFile = path.join(
+        this.dataRoot,
+        `avinna-store.corrupt.${Date.now()}.json`,
+      );
+      try {
+        fs.copyFileSync(this.dbFile, backupFile);
+      } catch {
+        // Best-effort backup copy
+      }
+      console.error(
+        `[avinna-store] Corrupted local store JSON backed up to ${backupFile}:`,
+        error instanceof Error ? error.message : String(error),
+      );
       return emptyState();
     }
   }
 
   private persist(): void {
-    ensureDirectories();
-    const tempFile = `${DB_FILE}.${crypto.randomUUID()}.tmp`;
+    this.ensureDirectories();
+    const tempFile = `${this.dbFile}.${crypto.randomUUID()}.tmp`;
     fs.writeFileSync(tempFile, JSON.stringify(this.state, null, 2), 'utf8');
-    fs.renameSync(tempFile, DB_FILE);
+    fs.renameSync(tempFile, this.dbFile);
   }
 
   async getOrCreateDefaultUser(): Promise<UserProfile> {
@@ -256,10 +275,22 @@ export class LocalFileStore implements AvinnaStore {
   ): GenerationRecord {
     const assets = this.state.generationAssets
       .filter((a) => a.generationId === gen.id)
-      .map((a) => ({
-        ...a,
-        publicUrl: a.storageBucket === 'local_disk_storage' ? signAssetPath(a.storagePath) : a.publicUrl,
-      }));
+      .map((a) => {
+        const resolved =
+          a.storageBucket === 'local_disk_storage'
+            ? this.resolveLocalAssetPath(a.storagePath)
+            : null;
+        const fileExists =
+          a.storageBucket === 'local_disk_storage'
+            ? Boolean(resolved && fs.existsSync(resolved))
+            : true;
+        return {
+          ...a,
+          fileExists,
+          publicUrl:
+            a.storageBucket === 'local_disk_storage' ? signAssetPath(a.storagePath) : a.publicUrl,
+        };
+      });
     const isFavorite = this.state.favorites.some(
       (f) => f.userId === userId && f.generationId === gen.id,
     );
@@ -348,9 +379,16 @@ export class LocalFileStore implements AvinnaStore {
   }
 
   async addGenerationAsset(input: Omit<GenerationAsset, 'id' | 'createdAt'>): Promise<GenerationAsset> {
+    const ownsGeneration = this.state.generations.some(
+      (g) => g.id === input.generationId && g.userId === input.userId,
+    );
+    if (!ownsGeneration) {
+      throw new Error('Generation not found for asset attachment.');
+    }
     const asset: GenerationAsset = {
       ...input,
       id: crypto.randomUUID(),
+      fileExists: true,
       createdAt: new Date().toISOString(),
     };
     this.state.generationAssets.push(asset);
@@ -362,11 +400,20 @@ export class LocalFileStore implements AvinnaStore {
     const idx = this.state.generations.findIndex((g) => g.id === generationId && g.userId === userId);
     if (idx === -1) return false;
 
+    const gen = this.state.generations[idx];
     const assetsToRemove = this.state.generationAssets.filter(
       (a) => a.generationId === generationId && a.userId === userId,
     );
     for (const asset of assetsToRemove) {
       await this.deleteStoredAsset(asset.storagePath);
+    }
+
+    const refStoragePath =
+      typeof gen.metadata?.referenceStoragePath === 'string'
+        ? gen.metadata.referenceStoragePath
+        : null;
+    if (refStoragePath) {
+      await this.deleteStoredAsset(refStoragePath);
     }
 
     this.state.generationAssets = this.state.generationAssets.filter(
@@ -406,10 +453,15 @@ export class LocalFileStore implements AvinnaStore {
   private hydrateCharacter(char: Omit<CharacterRecord, 'references'>): CharacterRecord {
     const references = this.state.characterReferences
       .filter((r) => r.characterId === char.id)
-      .map((r) => ({
-        ...r,
-        publicUrl: r.storagePath ? signAssetPath(r.storagePath) : r.publicUrl,
-      }));
+      .map((r) => {
+        const resolved = r.storagePath ? this.resolveLocalAssetPath(r.storagePath) : null;
+        const fileExists = r.storagePath ? Boolean(resolved && fs.existsSync(resolved)) : true;
+        return {
+          ...r,
+          fileExists,
+          publicUrl: r.storagePath ? signAssetPath(r.storagePath) : r.publicUrl,
+        };
+      });
     return { ...char, references };
   }
 
@@ -460,7 +512,13 @@ export class LocalFileStore implements AvinnaStore {
   ): Promise<CharacterRecord | null> {
     const char = this.state.characters.find((c) => c.id === characterId && c.userId === userId);
     if (!char) return null;
-    Object.assign(char, patch, { updatedAt: new Date().toISOString() });
+    if (patch.projectId !== undefined) char.projectId = patch.projectId;
+    if (patch.name !== undefined) char.name = patch.name.trim();
+    if (patch.archetype !== undefined) char.archetype = patch.archetype.trim();
+    if (patch.description !== undefined) char.description = patch.description.trim();
+    if (patch.visualTraits !== undefined) char.visualTraits = patch.visualTraits.trim();
+    if (patch.consistencyStatus !== undefined) char.consistencyStatus = patch.consistencyStatus;
+    char.updatedAt = new Date().toISOString();
     this.persist();
     return this.hydrateCharacter(char);
   }
@@ -592,11 +650,11 @@ export class LocalFileStore implements AvinnaStore {
   }
 
   async saveAsset(input: SaveAssetInput): Promise<StoredAssetLocation> {
-    ensureDirectories();
+    this.ensureDirectories();
     const safeName = path.basename(input.filename).replace(/[^a-zA-Z0-9._-]/g, '_');
     const relativePath = path.posix.join(input.userId, input.folder, `${crypto.randomUUID()}_${safeName}`);
-    const fullPath = path.resolve(UPLOADS_ROOT, relativePath);
-    if (!fullPath.startsWith(UPLOADS_ROOT + path.sep)) {
+    const fullPath = path.resolve(this.uploadsRoot, relativePath);
+    if (!fullPath.startsWith(this.uploadsRoot + path.sep)) {
       throw new Error('Invalid asset storage path.');
     }
     fs.mkdirSync(path.dirname(fullPath), { recursive: true });
@@ -611,16 +669,23 @@ export class LocalFileStore implements AvinnaStore {
   }
 
   async deleteStoredAsset(storagePath: string): Promise<void> {
-    const resolved = this.resolveLocalAssetPath(storagePath);
-    if (resolved && fs.existsSync(resolved)) {
-      fs.unlinkSync(resolved);
+    try {
+      const resolved = this.resolveLocalAssetPath(storagePath);
+      if (resolved && fs.existsSync(resolved)) {
+        fs.unlinkSync(resolved);
+      }
+    } catch {
+      // Gracefully ignore missing or already-removed disk files during cleanup
     }
   }
 
   resolveLocalAssetPath(storagePath: string): string | null {
+    if (!storagePath || storagePath.includes('\0')) {
+      return null;
+    }
     const cleaned = storagePath.replace(/^\/+/, '');
-    const resolved = path.resolve(UPLOADS_ROOT, cleaned);
-    if (!resolved.startsWith(UPLOADS_ROOT + path.sep)) {
+    const resolved = path.resolve(this.uploadsRoot, cleaned);
+    if (!resolved.startsWith(this.uploadsRoot + path.sep)) {
       return null;
     }
     return resolved;
