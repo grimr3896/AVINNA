@@ -1,0 +1,6 @@
+{
+  "name": "AVINNA — Independent AI Creative Intelligence Platform",
+  "description": "Independent open-architecture AI creative studio for generating, organizing, and orchestrating images, characters, projects, and MCP workflows.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,391 @@
+import dotenv from 'dotenv';
+import express, { type Request, type Response } from 'express';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { z } from 'zod';
+
+dotenv.config();
+
+const MCP_PORT = Number(process.env.MCP_PORT || 3100);
+const AVINNA_API_URL = (process.env.AVINNA_API_URL || 'http://localhost:3000').replace(/\/$/, '');
+
+interface RateBucket {
+  count: number;
+  resetAt: number;
+}
+const mcpRateBuckets = new Map<string, RateBucket>();
+
+function checkMcpRateLimit(clientKey: string, maxPerMinute = 60): boolean {
+  const now = Date.now();
+  const existing = mcpRateBuckets.get(clientKey);
+  if (!existing || now >= existing.resetAt) {
+    mcpRateBuckets.set(clientKey, { count: 1, resetAt: now + 60_000 });
+    return true;
+  }
+  if (existing.count >= maxPerMinute) return false;
+  existing.count += 1;
+  return true;
+}
+
+async function callAvinnaApi<T>(
+  token: string,
+  path: string,
+  init: { method?: string; body?: unknown } = {},
+): Promise<T> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 55_000);
+
+  try {
+    const response = await fetch(`${AVINNA_API_URL}${path}`, {
+      method: init.method ?? 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+      signal: controller.signal,
+    });
+
+    const data = (await response.json().catch(() => ({}))) as T & { error?: string; code?: string };
+    if (!response.ok) {
+      throw new Error(data.error || `Avinna API HTTP ${response.status}`);
+    }
+    return data;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function createAvinnaMcpServer(bearerToken: string): McpServer {
+  const server = new McpServer({
+    name: 'avinna-mcp',
+    version: '1.0.0',
+  });
+
+  server.registerTool(
+    'avinna_status',
+    {
+      title: 'AVINNA Platform Status',
+      description: 'Verify authenticated connectivity to AVINNA and inspect storage, auth, and provider readiness.',
+      inputSchema: {},
+    },
+    async () => {
+      try {
+        const [health, me] = await Promise.all([
+          callAvinnaApi<Record<string, unknown>>(bearerToken, '/api/health'),
+          callAvinnaApi<{ user: { id: string; email: string; displayName: string } }>(
+            bearerToken,
+            '/api/auth/me',
+          ),
+        ]);
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({ connected: true, user: me.user, platform: health }, null, 2),
+            },
+          ],
+        };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: error instanceof Error ? error.message : 'Status check failed.' }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    'list_projects',
+    {
+      title: 'List Projects',
+      description: 'List all AVINNA creative projects owned by the authenticated user.',
+      inputSchema: {},
+    },
+    async () => {
+      try {
+        const data = await callAvinnaApi<{ projects: unknown[] }>(bearerToken, '/api/projects');
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: error instanceof Error ? error.message : 'Failed to list projects.' }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    'create_project',
+    {
+      title: 'Create Project',
+      description: 'Create a new creative project workspace in AVINNA.',
+      inputSchema: {
+        name: z.string().min(1).max(140).describe('Project name'),
+        description: z.string().max(1000).optional().describe('Optional project description'),
+        category: z
+          .enum(['general', 'image', 'character', 'video', 'advertising', 'short_film'])
+          .optional()
+          .describe('Project category'),
+      },
+    },
+    async ({ name, description, category }) => {
+      try {
+        const data = await callAvinnaApi(bearerToken, '/api/projects', {
+          method: 'POST',
+          body: { name, description: description ?? '', category: category ?? 'general' },
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: error instanceof Error ? error.message : 'Failed to create project.' }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    'list_generations',
+    {
+      title: 'List Generations',
+      description: 'List recent AI media generations owned by the authenticated user.',
+      inputSchema: {
+        projectId: z.string().uuid().optional().describe('Filter by project UUID'),
+        favoritesOnly: z.boolean().optional().describe('Return only favorited generations'),
+        search: z.string().max(200).optional().describe('Filter by prompt substring'),
+      },
+    },
+    async ({ projectId, favoritesOnly, search }) => {
+      try {
+        const params = new URLSearchParams();
+        if (projectId) params.set('projectId', projectId);
+        if (favoritesOnly) params.set('favoritesOnly', 'true');
+        if (search) params.set('search', search);
+        const query = params.toString();
+        const data = await callAvinnaApi(bearerToken, `/api/generations${query ? `?${query}` : ''}`);
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: error instanceof Error ? error.message : 'Failed to list generations.' }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    'generate_image',
+    {
+      title: 'Generate Image',
+      description: 'Submit an image generation request through the Avinna AI Router using free-tier providers.',
+      inputSchema: {
+        prompt: z.string().min(2).max(3500).describe('Visual generation prompt'),
+        negativePrompt: z.string().max(1500).optional().describe('Optional negative prompt exclusions'),
+        aspectRatio: z.enum(['1:1', '16:9', '9:16', '4:3', '3:4']).optional().describe('Output aspect ratio'),
+        resolution: z.string().max(24).optional().describe('Resolution such as 1024x1024 or 1280x720'),
+        modelId: z.string().max(120).optional().describe('Optional registered model ID from get_available_models'),
+        projectId: z.string().uuid().optional().describe('Optional project UUID to associate the generation with'),
+      },
+    },
+    async (args) => {
+      try {
+        const data = await callAvinnaApi(bearerToken, '/api/ai/generate/image', {
+          method: 'POST',
+          body: args,
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: error instanceof Error ? error.message : 'Image generation failed.' }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    'get_generation_status',
+    {
+      title: 'Get Generation Status',
+      description: 'Inspect job execution status and persisted asset metadata for a generation ID.',
+      inputSchema: {
+        generationId: z.string().uuid().describe('Generation UUID'),
+      },
+    },
+    async ({ generationId }) => {
+      try {
+        const data = await callAvinnaApi(bearerToken, `/api/ai/jobs/${encodeURIComponent(generationId)}`);
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: error instanceof Error ? error.message : 'Failed to fetch status.' }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    'get_available_models',
+    {
+      title: 'Get Available Models',
+      description: 'Retrieve registered AI models and their live availability across AVINNA providers.',
+      inputSchema: {},
+    },
+    async () => {
+      try {
+        const data = await callAvinnaApi(bearerToken, '/api/ai/models');
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: error instanceof Error ? error.message : 'Failed to load models.' }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    'get_provider_status',
+    {
+      title: 'Get Provider Status',
+      description: 'Inspect live free-tier readiness and quota availability for AVINNA AI providers.',
+      inputSchema: {},
+    },
+    async () => {
+      try {
+        const data = await callAvinnaApi(bearerToken, '/api/ai/providers');
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: error instanceof Error ? error.message : 'Failed to load providers.' }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    'enhance_prompt',
+    {
+      title: 'Enhance Prompt',
+      description: 'Refine a creative prompt using Google Gemini free-tier intelligence.',
+      inputSchema: {
+        prompt: z.string().min(2).max(2000).describe('Base prompt to refine'),
+        styleDirection: z.string().max(300).optional().describe('Optional art direction note'),
+        aspectRatio: z.string().max(20).optional().describe('Target aspect ratio'),
+      },
+    },
+    async (args) => {
+      try {
+        const data = await callAvinnaApi(bearerToken, '/api/ai/enhance-prompt', {
+          method: 'POST',
+          body: args,
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: error instanceof Error ? error.message : 'Prompt enhancement failed.' }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    'list_characters',
+    {
+      title: 'List Characters',
+      description: 'List character foundations and reference assets owned by the authenticated user.',
+      inputSchema: {},
+    },
+    async () => {
+      try {
+        const data = await callAvinnaApi(bearerToken, '/api/characters');
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: error instanceof Error ? error.message : 'Failed to list characters.' }],
+        };
+      }
+    },
+  );
+
+  return server;
+}
+
+const app = express();
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '2mb' }));
+
+app.get('/health', (_req, res) => {
+  res.json({
+    service: 'avinna-mcp-server',
+    transport: 'streamable-http',
+    status: 'ok',
+  });
+});
+
+app.all('/mcp', async (req: Request, res: Response) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    res.status(401).json({
+      jsonrpc: '2.0',
+      error: { code: -32001, message: 'Unauthorized: Bearer token required.' },
+      id: null,
+    });
+    return;
+  }
+
+  const token = authHeader.slice('Bearer '.length).trim();
+  if (!token) {
+    res.status(401).json({
+      jsonrpc: '2.0',
+      error: { code: -32001, message: 'Unauthorized: Empty Bearer token.' },
+      id: null,
+    });
+    return;
+  }
+
+  const rateKey = `${req.ip || 'unknown'}:${token.slice(0, 16)}`;
+  if (!checkMcpRateLimit(rateKey)) {
+    res.status(429).json({
+      jsonrpc: '2.0',
+      error: { code: -32002, message: 'Rate limit exceeded for MCP endpoint.' },
+      id: null,
+    });
+    return;
+  }
+
+  console.log(`[avinna-mcp] ${req.method} /mcp token=${token.slice(0, 14)}...`);
+
+  const server = createAvinnaMcpServer(token);
+  const transport = new StreamableHTTPServerTransport({
+    sessionIdGenerator: undefined,
+  });
+
+  res.on('close', () => {
+    void transport.close();
+    void server.close();
+  });
+
+  try {
+    await server.connect(transport);
+    await transport.handleRequest(req, res, req.body);
+  } catch (error) {
+    console.error('[avinna-mcp] Request error:', error);
+    if (!res.headersSent) {
+      res.status(500).json({
+        jsonrpc: '2.0',
+        error: { code: -32603, message: 'Internal MCP transport error.' },
+        id: null,
+      });
+    }
+  }
+});
+
+app.listen(MCP_PORT, '0.0.0.0', () => {
+  console.log(`AVINNA MCP server listening on http://0.0.0.0:${MCP_PORT}/mcp -> ${AVINNA_API_URL}`);
+});

@@ -1,0 +1,242 @@
+import { useState, type ReactNode } from 'react';
+import {
+  Clapperboard,
+  Cpu,
+  Film,
+  FolderKanban,
+  Heart,
+  ImageIcon,
+  Images,
+  LayoutDashboard,
+  Megaphone,
+  Menu,
+  Network,
+  Plug,
+  Scissors,
+  Settings,
+  Users,
+  X,
+} from 'lucide-react';
+import { cn } from '../../lib/utils.ts';
+import { Button } from '../ui/primitives.tsx';
+
+export type AvinnaRoute =
+  | '/studio'
+  | '/projects'
+  | '/library'
+  | '/favorites'
+  | '/tools/image'
+  | '/tools/video'
+  | '/tools/characters'
+  | '/tools/clipper'
+  | '/tools/advertising'
+  | '/tools/short-film'
+  | '/system/models'
+  | '/system/integrations'
+  | '/system/mcp'
+  | '/system/settings';
+
+export interface NavItem {
+  route: AvinnaRoute;
+  label: string;
+  icon: typeof LayoutDashboard;
+  planned?: boolean;
+}
+
+export const NAV_SECTIONS: Array<{ heading: string; items: NavItem[] }> = [
+  {
+    heading: 'Workspace',
+    items: [
+      { route: '/studio', label: 'Creative Studio', icon: LayoutDashboard },
+      { route: '/projects', label: 'Projects', icon: FolderKanban },
+      { route: '/library', label: 'Generation Library', icon: Images },
+      { route: '/favorites', label: 'Favorites', icon: Heart },
+    ],
+  },
+  {
+    heading: 'AI Tools',
+    items: [
+      { route: '/tools/image', label: 'Image Studio', icon: ImageIcon },
+      { route: '/tools/video', label: 'Video Studio', icon: Film, planned: true },
+      { route: '/tools/characters', label: 'Character Studio', icon: Users },
+      { route: '/tools/clipper', label: 'AI Clipper', icon: Scissors, planned: true },
+      { route: '/tools/advertising', label: 'Advertising Studio', icon: Megaphone, planned: true },
+      { route: '/tools/short-film', label: 'Short Film Studio', icon: Clapperboard, planned: true },
+    ],
+  },
+  {
+    heading: 'System',
+    items: [
+      { route: '/system/models', label: 'AI Models', icon: Cpu },
+      { route: '/system/integrations', label: 'Integrations', icon: Plug },
+      { route: '/system/mcp', label: 'MCP Connections', icon: Network },
+      { route: '/system/settings', label: 'Settings', icon: Settings },
+    ],
+  },
+];
+
+export function getRouteMeta(route: AvinnaRoute): { section: string; label: string } {
+  for (const section of NAV_SECTIONS) {
+    const found = section.items.find((i) => i.route === route);
+    if (found) return { section: section.heading, label: found.label };
+  }
+  return { section: 'Workspace', label: 'Creative Studio' };
+}
+
+export function StudioShell({
+  activeRoute,
+  onNavigate,
+  userEmail,
+  userName,
+  children,
+}: {
+  activeRoute: AvinnaRoute;
+  onNavigate: (route: AvinnaRoute) => void;
+  userEmail: string;
+  userName: string;
+  children: ReactNode;
+}) {
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const meta = getRouteMeta(activeRoute);
+
+  const handleSelect = (route: AvinnaRoute) => {
+    onNavigate(route);
+    setMobileOpen(false);
+  };
+
+  const sidebarContent = (
+    <div className="flex flex-col h-full bg-[#0F0F15] border-r border-white/[0.08]">
+      <div className="h-16 px-5 flex items-center justify-between border-b border-white/[0.08]">
+        <button
+          type="button"
+          onClick={() => handleSelect('/studio')}
+          className="text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA] rounded"
+        >
+          <span className="font-display text-lg font-semibold tracking-tight text-white">
+            AVINNA
+          </span>
+        </button>
+        <button
+          type="button"
+          aria-label="Close navigation"
+          onClick={() => setMobileOpen(false)}
+          className="lg:hidden p-2 text-[#9898AC] hover:text-white rounded-lg"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      <nav className="flex-1 overflow-y-auto px-3 py-5 space-y-6" aria-label="Main navigation">
+        {NAV_SECTIONS.map((section) => (
+          <div key={section.heading} className="space-y-1">
+            <div className="px-3 pb-1 text-xs font-medium text-[#7A7A90]">
+              {section.heading}
+            </div>
+            {section.items.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeRoute === item.route;
+              return (
+                <button
+                  key={item.route}
+                  type="button"
+                  onClick={() => handleSelect(item.route)}
+                  className={cn(
+                    'w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]',
+                    isActive
+                      ? 'bg-[#8B5CF6]/15 text-white font-medium'
+                      : 'text-[#A2A2B6] hover:text-white hover:bg-white/[0.04]',
+                  )}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon
+                      className={cn(
+                        'w-4 h-4 shrink-0',
+                        isActive ? 'text-[#C4B5FD]' : 'text-[#7A7A90]',
+                      )}
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.planned ? (
+                    <span className="text-[11px] text-[#6E6E82] shrink-0 pl-2">Plan</span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        ))}
+      </nav>
+
+      <div className="p-4 border-t border-white/[0.08]">
+        <button
+          type="button"
+          onClick={() => handleSelect('/system/settings')}
+          className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-white/[0.04] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
+        >
+          <div className="text-sm font-medium text-white truncate">{userName}</div>
+          <div className="text-xs text-[#84849A] truncate">Creative Workspace</div>
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-[#0B0B0F] text-[#F4F4F8] flex">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">
+        {sidebarContent}
+      </aside>
+
+      {/* Mobile Drawer */}
+      {mobileOpen ? (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-black/70"
+            onClick={() => setMobileOpen(false)}
+          />
+          <aside className="relative z-10 w-64 h-full">{sidebarContent}</aside>
+        </div>
+      ) : null}
+
+      {/* Main Content Viewport */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="h-16 px-4 sm:px-8 border-b border-white/[0.08] bg-[#0B0B0F]/95 backdrop-blur sticky top-0 z-30 flex items-center justify-between gap-6">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              aria-label="Open navigation"
+              onClick={() => setMobileOpen(true)}
+              className="lg:hidden p-2 -ml-2 rounded-lg text-[#B4B4C6] hover:text-white hover:bg-white/[0.05]"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="flex items-center gap-2 text-sm min-w-0">
+              <span className="text-[#7A7A90] hidden sm:inline whitespace-nowrap">
+                {meta.section}
+              </span>
+              <span className="text-[#56566A] hidden sm:inline" aria-hidden="true">
+                /
+              </span>
+              <h1 className="font-display text-base sm:text-lg font-semibold text-white truncate">
+                {meta.label}
+              </h1>
+            </div>
+          </div>
+
+          <div className="shrink-0">
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => handleSelect('/tools/image')}
+            >
+              New Image
+            </Button>
+          </div>
+        </header>
+
+        <main className="flex-1 px-4 sm:px-8 py-6 sm:py-8 max-w-[1440px] w-full mx-auto">
+          {children}
+        </main>
+      </div>
+    </div>
+  );
+}
