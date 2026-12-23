@@ -28,17 +28,51 @@ router.get('/generations', requireMcpScope('generations:read'), async (req: Auth
     const favoritesOnly = req.query.favoritesOnly === 'true';
     const search = typeof req.query.search === 'string' ? req.query.search : undefined;
     const type = typeof req.query.type === 'string' ? req.query.type : undefined;
+    const category = typeof req.query.category === 'string' ? req.query.category : undefined;
+    const sort = typeof req.query.sort === 'string' ? req.query.sort : 'newest';
 
     const generations = await getStore().listGenerations(req.authUser!.id, {
       projectId: rawProjectId,
       favoritesOnly,
       search,
       type,
+      category,
     });
+
+    if (sort === 'oldest') {
+      generations.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    } else if (sort === 'prompt') {
+      generations.sort((a, b) => a.prompt.localeCompare(b.prompt));
+    }
+
     res.json({ generations });
   } catch (error) {
     res.status(500).json({
       error: error instanceof Error ? error.message : 'Failed to list generations.',
+      code: 'DATABASE_ERROR',
+    });
+  }
+});
+
+router.post('/generations/bulk-delete', requireMcpScope('generations:write'), async (req: AuthenticatedRequest, res) => {
+  const schema = z.object({ ids: z.array(z.string().uuid()).min(1).max(100) });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Valid generation IDs array is required.', code: 'VALIDATION_ERROR' });
+    return;
+  }
+
+  try {
+    const store = getStore();
+    let deletedCount = 0;
+    for (const id of parsed.data.ids) {
+      const ok = await store.deleteGeneration(req.authUser!.id, id);
+      if (ok) deletedCount += 1;
+    }
+    res.json({ deletedCount });
+  } catch (error) {
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Bulk delete failed.',
       code: 'DATABASE_ERROR',
     });
   }
@@ -148,13 +182,75 @@ router.delete('/generations/:id', requireMcpScope('generations:write'), async (r
   }
 });
 
-// --- Characters ---
+// --- Characters & Character DNA ---
+const characterDnaSchema = z
+  .object({
+    identity: z
+      .object({
+        fullName: z.string().max(120).optional(),
+        alias: z.string().max(120).optional(),
+        ageRange: z.string().max(80).optional(),
+        gender: z.string().max(80).optional(),
+        ethnicity: z.string().max(100).optional(),
+        nationality: z.string().max(100).optional(),
+        role: z.string().max(120).optional(),
+      })
+      .optional(),
+    facial: z
+      .object({
+        faceShape: z.string().max(120).optional(),
+        eyeColor: z.string().max(80).optional(),
+        eyebrows: z.string().max(120).optional(),
+        nose: z.string().max(120).optional(),
+        lips: z.string().max(120).optional(),
+        skinTone: z.string().max(120).optional(),
+        expressionBaseline: z.string().max(240).optional(),
+      })
+      .optional(),
+    hair: z
+      .object({
+        color: z.string().max(80).optional(),
+        length: z.string().max(80).optional(),
+        style: z.string().max(140).optional(),
+        texture: z.string().max(100).optional(),
+      })
+      .optional(),
+    body: z
+      .object({
+        height: z.string().max(80).optional(),
+        build: z.string().max(120).optional(),
+        posture: z.string().max(120).optional(),
+        proportions: z.string().max(160).optional(),
+      })
+      .optional(),
+    distinguishingFeatures: z.string().max(1200).optional(),
+    clothingPreferences: z.string().max(1200).optional(),
+    personality: z.string().max(1500).optional(),
+    voice: z
+      .object({
+        tone: z.string().max(120).optional(),
+        pitch: z.string().max(80).optional(),
+        cadence: z.string().max(120).optional(),
+        accent: z.string().max(120).optional(),
+        speakingStyle: z.string().max(300).optional(),
+      })
+      .optional(),
+    consistencyInstructions: z.string().max(2000).optional(),
+    defaultOutfitId: z.string().uuid().nullable().optional(),
+    defaultPoseId: z.string().uuid().nullable().optional(),
+    defaultLocationId: z.string().uuid().nullable().optional(),
+  })
+  .optional();
+
 const createCharacterSchema = z.object({
   projectId: z.string().uuid().nullable().optional(),
   name: z.string().trim().min(1, 'Character name is required.').max(120),
   archetype: z.string().trim().max(120).default(''),
   description: z.string().trim().max(2500).default(''),
   visualTraits: z.string().trim().max(2000).default(''),
+  collection: z.string().trim().max(120).optional(),
+  tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
+  dna: characterDnaSchema,
 });
 
 const updateCharacterSchema = z.object({
@@ -163,11 +259,17 @@ const updateCharacterSchema = z.object({
   archetype: z.string().trim().max(120).optional(),
   description: z.string().trim().max(2500).optional(),
   visualTraits: z.string().trim().max(2000).optional(),
+  consistencyStatus: z.enum(['draft_foundation', 'reference_ready', 'workflow_planned']).optional(),
+  collection: z.string().trim().max(120).optional(),
+  tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
+  dna: characterDnaSchema,
 });
 
 const uploadRefSchema = z.object({
   imageDataUrl: z.string().min(20).max(12_000_000),
   caption: z.string().trim().max(240).default('Reference Frame'),
+  category: z.enum(['portrait', 'full_body', 'expression', 'outfit', 'detail', 'other']).default('portrait'),
+  isPortrait: z.boolean().optional(),
 });
 
 router.get('/characters', requireMcpScope('characters:read'), async (req: AuthenticatedRequest, res) => {
@@ -177,6 +279,28 @@ router.get('/characters', requireMcpScope('characters:read'), async (req: Authen
   } catch (error) {
     res.status(500).json({
       error: error instanceof Error ? error.message : 'Failed to list characters.',
+      code: 'DATABASE_ERROR',
+    });
+  }
+});
+
+router.get('/characters/:id', requireMcpScope('characters:read'), async (req: AuthenticatedRequest, res) => {
+  const idCheck = uuidSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    res.status(400).json({ error: 'Invalid character ID format.', code: 'INVALID_ID' });
+    return;
+  }
+
+  try {
+    const character = await getStore().getCharacter(req.authUser!.id, idCheck.data);
+    if (!character) {
+      res.status(404).json({ error: 'Character not found.', code: 'NOT_FOUND' });
+      return;
+    }
+    res.json({ character });
+  } catch (error) {
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Failed to load character.',
       code: 'DATABASE_ERROR',
     });
   }
@@ -208,6 +332,9 @@ router.post('/characters', requireInteractiveUser, idempotencyGuard(), async (re
       archetype: parsed.data.archetype,
       description: parsed.data.description,
       visualTraits: parsed.data.visualTraits,
+      collection: parsed.data.collection,
+      tags: parsed.data.tags,
+      dna: parsed.data.dna as Record<string, unknown> | undefined,
     });
     res.status(201).json({ character });
   } catch (error) {
@@ -252,7 +379,7 @@ router.patch('/characters/:id', requireInteractiveUser, async (req: Authenticate
       }
     }
 
-    const character = await store.updateCharacter(req.authUser!.id, idCheck.data, parsed.data);
+    const character = await store.updateCharacter(req.authUser!.id, idCheck.data, parsed.data as Record<string, unknown>);
     if (!character) {
       res.status(404).json({ error: 'Character not found.', code: 'NOT_FOUND' });
       return;
@@ -261,6 +388,28 @@ router.patch('/characters/:id', requireInteractiveUser, async (req: Authenticate
   } catch (error) {
     res.status(500).json({
       error: error instanceof Error ? error.message : 'Failed to update character.',
+      code: 'DATABASE_ERROR',
+    });
+  }
+});
+
+router.post('/characters/:id/duplicate', requireInteractiveUser, async (req: AuthenticatedRequest, res) => {
+  const idCheck = uuidSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    res.status(400).json({ error: 'Invalid character ID format.', code: 'INVALID_ID' });
+    return;
+  }
+
+  try {
+    const character = await getStore().duplicateCharacter(req.authUser!.id, idCheck.data);
+    if (!character) {
+      res.status(404).json({ error: 'Character not found.', code: 'NOT_FOUND' });
+      return;
+    }
+    res.status(201).json({ character });
+  } catch (error) {
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Failed to duplicate character.',
       code: 'DATABASE_ERROR',
     });
   }
@@ -327,12 +476,60 @@ router.post('/characters/:id/references', requireInteractiveUser, async (req: Au
       storagePath: stored.storagePath,
       publicUrl: stored.publicUrl,
       caption: parsed.data.caption,
+      category: parsed.data.category,
+      isPortrait: parsed.data.isPortrait,
     });
     res.status(201).json({ reference });
   } catch (error) {
     res.status(500).json({
       error: error instanceof Error ? error.message : 'Failed to store reference image.',
       code: 'STORAGE_ERROR',
+    });
+  }
+});
+
+router.post('/characters/:id/references/:refId/portrait', requireInteractiveUser, async (req: AuthenticatedRequest, res) => {
+  const charCheck = uuidSchema.safeParse(req.params.id);
+  const refCheck = uuidSchema.safeParse(req.params.refId);
+  if (!charCheck.success || !refCheck.success) {
+    res.status(400).json({ error: 'Invalid identifier format.', code: 'INVALID_ID' });
+    return;
+  }
+
+  try {
+    const character = await getStore().setCharacterPortrait(req.authUser!.id, charCheck.data, refCheck.data);
+    if (!character) {
+      res.status(404).json({ error: 'Character or reference not found.', code: 'NOT_FOUND' });
+      return;
+    }
+    res.json({ character });
+  } catch (error) {
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Failed to update portrait.',
+      code: 'DATABASE_ERROR',
+    });
+  }
+});
+
+router.delete('/characters/:id/references/:refId', requireInteractiveUser, async (req: AuthenticatedRequest, res) => {
+  const charCheck = uuidSchema.safeParse(req.params.id);
+  const refCheck = uuidSchema.safeParse(req.params.refId);
+  if (!charCheck.success || !refCheck.success) {
+    res.status(400).json({ error: 'Invalid identifier format.', code: 'INVALID_ID' });
+    return;
+  }
+
+  try {
+    const deleted = await getStore().deleteCharacterReference(req.authUser!.id, charCheck.data, refCheck.data);
+    if (!deleted) {
+      res.status(404).json({ error: 'Character reference not found.', code: 'NOT_FOUND' });
+      return;
+    }
+    res.json({ deleted: true });
+  } catch (error) {
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Failed to delete reference.',
+      code: 'DATABASE_ERROR',
     });
   }
 });
@@ -372,10 +569,21 @@ const createMcpSchema = z.object({
         'generations:write',
         'models:read',
         'characters:read',
+        'libraries:read',
+        'productions:read',
       ]),
     )
     .min(1)
-    .default(['projects:read', 'projects:write', 'generations:read', 'generations:write', 'models:read', 'characters:read']),
+    .default([
+      'projects:read',
+      'projects:write',
+      'generations:read',
+      'generations:write',
+      'models:read',
+      'characters:read',
+      'libraries:read',
+      'productions:read',
+    ]),
 });
 
 router.get('/mcp/connections', requireInteractiveUser, async (req: AuthenticatedRequest, res) => {
@@ -445,4 +653,3 @@ router.delete('/mcp/connections/:id', requireInteractiveUser, async (req: Authen
 });
 
 export default router;
-

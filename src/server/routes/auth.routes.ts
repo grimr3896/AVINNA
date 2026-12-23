@@ -12,6 +12,12 @@ const updateProfileSchema = z.object({
       defaultAspectRatio: z.enum(['1:1', '16:9', '9:16', '4:3', '3:4']).optional(),
       defaultResolution: z.string().min(3).max(20).optional(),
       autoEnhancePrompts: z.boolean().optional(),
+      theme: z.enum(['obsidian', 'slate', 'midnight']).optional(),
+      compactDensity: z.boolean().optional(),
+      sessionTimeoutMinutes: z.number().int().min(5).max(1440).optional(),
+      notifyOnJobComplete: z.boolean().optional(),
+      notifyOnQuotaWarning: z.boolean().optional(),
+      notifyOnMcpActivity: z.boolean().optional(),
     })
     .optional(),
 });

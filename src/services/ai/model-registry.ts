@@ -1,4 +1,4 @@
-import type { AIModelDefinition, ProviderSlug } from '../../shared/types.ts';
+import type { AIModelConfigRecord, AIModelDefinition, ProviderSlug } from '../../shared/types.ts';
 
 export const REGISTERED_MODELS: Omit<AIModelDefinition, 'isAvailable'>[] = [
   // Cloudflare Workers AI (Initial Free-Tier Image Generation Provider)
@@ -105,30 +105,77 @@ export const REGISTERED_MODELS: Omit<AIModelDefinition, 'isAvailable'>[] = [
     description: 'Ultra-low-latency Gemini text engine for rapid prompt variations and creative tagging.',
   },
 
-  // Future Video Provider Placeholder (Honest Planned Status)
+  // Future Video Provider Placeholder (Honest Unconfigured Status)
   {
     id: 'video-pipeline-planned',
     providerId: 'video_planned',
     modelIdentifier: 'open-video-adapter-planned',
-    displayName: 'Open-Source Video Pipeline (Planned)',
+    displayName: 'Modular Video Provider Slot (Unconfigured)',
     modality: 'video',
     supportsImageReference: true,
     supportsNegativePrompt: true,
-    supportedAspectRatios: ['16:9', '9:16', '1:1'],
-    supportedResolutions: ['1280x720', '720x1280'],
+    supportedAspectRatios: ['16:9', '9:16', '1:1', '4:5'],
+    supportedResolutions: ['1280x720', '720x1280', '1024x1024'],
     isFreeTier: true,
     isActive: false,
-    description: 'Reserved video provider adapter slot for Phase 2 open-source text-to-video and image-to-video.',
+    description: 'Reserved video provider adapter slot for open-source text-to-video and image-to-video rendering.',
   },
 ];
 
-export function getRegisteredModels(providerAvailability: Record<ProviderSlug, boolean>): AIModelDefinition[] {
-  return REGISTERED_MODELS.map((model) => ({
+export function getRegisteredModels(
+  providerAvailability: Record<ProviderSlug, boolean>,
+  customModels: AIModelConfigRecord[] = [],
+): AIModelDefinition[] {
+  const builtin = REGISTERED_MODELS.map((model) => ({
     ...model,
     isAvailable: model.isActive && Boolean(providerAvailability[model.providerId]),
+    isCustom: false,
   }));
+
+  const builtinIds = new Set(builtin.map((m) => m.id));
+  const custom: AIModelDefinition[] = customModels
+    .filter((m) => !builtinIds.has(m.id))
+    .map((m) => ({
+      id: m.id,
+      providerId: m.providerId,
+      modelIdentifier: m.modelIdentifier,
+      displayName: m.displayName,
+      modality: m.modality,
+      supportsImageReference: m.supportsImageReference,
+      supportsNegativePrompt: m.supportsNegativePrompt,
+      supportedAspectRatios: m.supportedAspectRatios,
+      supportedResolutions: m.supportedResolutions,
+      isFreeTier: m.isFreeTier,
+      isActive: m.isActive,
+      isAvailable: m.isActive && Boolean(providerAvailability[m.providerId]),
+      description: m.description,
+      isCustom: true,
+    }));
+
+  return [...builtin, ...custom];
 }
 
-export function findModelById(modelId: string): Omit<AIModelDefinition, 'isAvailable'> | undefined {
-  return REGISTERED_MODELS.find((m) => m.id === modelId);
+export function findModelById(
+  modelId: string,
+  customModels: AIModelConfigRecord[] = [],
+): Omit<AIModelDefinition, 'isAvailable'> | undefined {
+  const builtin = REGISTERED_MODELS.find((m) => m.id === modelId);
+  if (builtin) return builtin;
+  const custom = customModels.find((m) => m.id === modelId);
+  if (!custom) return undefined;
+  return {
+    id: custom.id,
+    providerId: custom.providerId,
+    modelIdentifier: custom.modelIdentifier,
+    displayName: custom.displayName,
+    modality: custom.modality,
+    supportsImageReference: custom.supportsImageReference,
+    supportsNegativePrompt: custom.supportsNegativePrompt,
+    supportedAspectRatios: custom.supportedAspectRatios,
+    supportedResolutions: custom.supportedResolutions,
+    isFreeTier: custom.isFreeTier,
+    isActive: custom.isActive,
+    description: custom.description,
+    isCustom: true,
+  };
 }

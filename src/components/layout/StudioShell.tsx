@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
+  Camera,
   Clapperboard,
   Cpu,
   Film,
@@ -8,12 +9,14 @@ import {
   ImageIcon,
   Images,
   LayoutDashboard,
+  MapPin,
   Megaphone,
   Menu,
   Network,
   Plug,
   Scissors,
   Settings,
+  Shirt,
   Users,
   X,
 } from 'lucide-react';
@@ -31,6 +34,9 @@ export type AvinnaRoute =
   | '/tools/clipper'
   | '/tools/advertising'
   | '/tools/short-film'
+  | '/libraries/outfits'
+  | '/libraries/locations'
+  | '/libraries/poses'
   | '/system/models'
   | '/system/integrations'
   | '/system/mcp'
@@ -40,7 +46,6 @@ export interface NavItem {
   route: AvinnaRoute;
   label: string;
   icon: typeof LayoutDashboard;
-  planned?: boolean;
 }
 
 export const NAV_SECTIONS: Array<{ heading: string; items: NavItem[] }> = [
@@ -57,11 +62,19 @@ export const NAV_SECTIONS: Array<{ heading: string; items: NavItem[] }> = [
     heading: 'AI Tools',
     items: [
       { route: '/tools/image', label: 'Image Studio', icon: ImageIcon },
-      { route: '/tools/video', label: 'Video Studio', icon: Film, planned: true },
+      { route: '/tools/video', label: 'Video Studio', icon: Film },
       { route: '/tools/characters', label: 'Character Studio', icon: Users },
-      { route: '/tools/clipper', label: 'AI Clipper', icon: Scissors, planned: true },
-      { route: '/tools/advertising', label: 'Advertising Studio', icon: Megaphone, planned: true },
-      { route: '/tools/short-film', label: 'Short Film Studio', icon: Clapperboard, planned: true },
+      { route: '/tools/clipper', label: 'AI Clipper', icon: Scissors },
+      { route: '/tools/advertising', label: 'Advertising Studio', icon: Megaphone },
+      { route: '/tools/short-film', label: 'Short Film Studio', icon: Clapperboard },
+    ],
+  },
+  {
+    heading: 'Creative Libraries',
+    items: [
+      { route: '/libraries/outfits', label: 'Outfit Library', icon: Shirt },
+      { route: '/libraries/locations', label: 'Location Library', icon: MapPin },
+      { route: '/libraries/poses', label: 'Pose Library', icon: Camera },
     ],
   },
   {
@@ -88,12 +101,16 @@ export function StudioShell({
   onNavigate,
   userEmail: _userEmail,
   userName,
+  theme = 'obsidian',
+  compactDensity = false,
   children,
 }: {
   activeRoute: AvinnaRoute;
   onNavigate: (route: AvinnaRoute) => void;
   userEmail: string;
   userName: string;
+  theme?: 'obsidian' | 'slate' | 'midnight';
+  compactDensity?: boolean;
   children: ReactNode;
 }) {
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -120,8 +137,22 @@ export function StudioShell({
     setMobileOpen(false);
   };
 
+  const themeBg =
+    theme === 'midnight'
+      ? 'bg-[#080A14]'
+      : theme === 'slate'
+        ? 'bg-[#101218]'
+        : 'bg-[#0B0B0F]';
+
+  const sidebarBg =
+    theme === 'midnight'
+      ? 'bg-[#0C0F1C]'
+      : theme === 'slate'
+        ? 'bg-[#141720]'
+        : 'bg-[#0F0F15]';
+
   const sidebarContent = (
-    <div className="flex flex-col h-full bg-[#0F0F15] border-r border-white/[0.08]">
+    <div className={cn('flex flex-col h-full border-r border-white/[0.08]', sidebarBg)}>
       <div className="h-16 px-5 flex items-center justify-between border-b border-white/[0.08] shrink-0">
         <button
           type="button"
@@ -173,9 +204,6 @@ export function StudioShell({
                     />
                     <span className="truncate">{item.label}</span>
                   </span>
-                  {item.planned ? (
-                    <span className="text-[11px] text-[#6E6E82] shrink-0 pl-2">Plan</span>
-                  ) : null}
                 </button>
               );
             })}
@@ -197,7 +225,7 @@ export function StudioShell({
   );
 
   return (
-    <div className="min-h-screen bg-[#0B0B0F] text-[#F4F4F8] flex">
+    <div className={cn('min-h-screen text-[#F4F4F8] flex', themeBg)}>
       {/* Desktop Sidebar */}
       <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">
         {sidebarContent}
@@ -221,7 +249,16 @@ export function StudioShell({
 
       {/* Main Content Viewport */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-16 px-4 sm:px-8 border-b border-white/[0.08] bg-[#0B0B0F]/95 backdrop-blur sticky top-0 z-30 flex items-center justify-between gap-4 sm:gap-6">
+        <header
+          className={cn(
+            'h-16 px-4 sm:px-8 border-b border-white/[0.08] backdrop-blur sticky top-0 z-30 flex items-center justify-between gap-4 sm:gap-6',
+            theme === 'midnight'
+              ? 'bg-[#080A14]/95'
+              : theme === 'slate'
+                ? 'bg-[#101218]/95'
+                : 'bg-[#0B0B0F]/95',
+          )}
+        >
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -256,11 +293,15 @@ export function StudioShell({
           </div>
         </header>
 
-        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-5 sm:py-8 max-w-[1440px] w-full mx-auto">
+        <main
+          className={cn(
+            'flex-1 max-w-[1440px] w-full mx-auto',
+            compactDensity ? 'px-3 sm:px-5 py-4 sm:py-5' : 'px-4 sm:px-6 lg:px-8 py-5 sm:py-8',
+          )}
+        >
           {children}
         </main>
       </div>
     </div>
   );
 }
-

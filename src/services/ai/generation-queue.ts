@@ -3,6 +3,7 @@ import type { GenerationStatus } from '../../shared/types.ts';
 export interface QueuedJobSnapshot {
   id: string;
   userId: string;
+  kind?: 'image' | 'video';
   status: GenerationStatus;
   providerId: string | null;
   modelId: string | null;
@@ -33,6 +34,12 @@ class GenerationQueue {
     const job = this.jobs.get(id);
     if (!job || job.userId !== userId) return null;
     return job;
+  }
+
+  list(userId: string): QueuedJobSnapshot[] {
+    return Array.from(this.jobs.values())
+      .filter((job) => job.userId === userId)
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   }
 }
 

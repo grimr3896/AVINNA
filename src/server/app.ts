@@ -1,28 +1,18 @@
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import { avinnaAiRouter } from '../services/ai/router.ts';
+import { detectFfmpegCapabilities } from '../services/media/ffmpeg.ts';
 import { getServerConfigReport } from './config.ts';
 import { getStore } from './db/index.ts';
 import { createRateLimiter } from './middleware/rate-limit.ts';
 import aiRoutes from './routes/ai.routes.ts';
 import authRoutes from './routes/auth.routes.ts';
+import librariesRoutes from './routes/libraries.routes.ts';
+import productionsRoutes from './routes/productions.routes.ts';
 import projectsRoutes from './routes/projects.routes.ts';
 import studioRoutes from './routes/studio.routes.ts';
 import { verifyAssetPathSignature } from './security/crypto.ts';
-
-let cachedFfmpegStatus: boolean | null = null;
-function detectFfmpeg(): boolean {
-  if (cachedFfmpegStatus !== null) return cachedFfmpegStatus;
-  try {
-    execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' });
-    cachedFfmpegStatus = true;
-  } catch {
-    cachedFfmpegStatus = false;
-  }
-  return cachedFfmpegStatus;
-}
 
 export interface CreateAvinnaAppOptions {
   enableRateLimiter?: boolean;
@@ -40,6 +30,15 @@ export function createAvinnaApp(options: CreateAvinnaAppOptions = {}): express.E
     next();
   });
 
+  // Raw binary upload parser strictly scoped to AI Clipper video upload
+  app.use(
+    '/api/clipper/jobs/upload',
+    express.raw({
+      type: ['video/mp4', 'video/webm', 'video/quicktime', 'application/octet-stream'],
+      limit: '100mb',
+    }),
+  );
+
   app.use(express.json({ limit: '14mb' }));
 
   if (options.enableRateLimiter !== false) {
@@ -51,6 +50,7 @@ export function createAvinnaApp(options: CreateAvinnaAppOptions = {}): express.E
   app.get('/api/health', (_req, res) => {
     const store = getStore();
     const cfg = getServerConfigReport();
+    const mediaCaps = detectFfmpegCapabilities();
     res.json({
       status: 'ok',
       platform: 'AVINNA',
@@ -58,13 +58,14 @@ export function createAvinnaApp(options: CreateAvinnaAppOptions = {}): express.E
       storageBackend: store.storageName,
       authMode: store.authMode,
       providers: avinnaAiRouter.listProviders(),
-      ffmpegAvailable: detectFfmpeg(),
+      ffmpegAvailable: mediaCaps.ffmpegAvailable,
+      ffprobeAvailable: mediaCaps.ffprobeAvailable,
       mcpEndpointUrl: cfg.mcpEndpointUrl,
       configurationWarnings: cfg.configurationWarnings,
     });
   });
 
-  // Protected / signed asset delivery for local storage mode
+  // Protected / signed asset delivery for local storage mode (supports byte range scrubbing via res.sendFile)
   app.get('/api/assets/:encodedPath', async (req, res) => {
     let storagePath: string;
     try {
@@ -121,6 +122,8 @@ export function createAvinnaApp(options: CreateAvinnaAppOptions = {}): express.E
   app.use('/api/projects', projectsRoutes);
   app.use('/api/ai', aiRoutes);
   app.use('/api', studioRoutes);
+  app.use('/api', librariesRoutes);
+  app.use('/api', productionsRoutes);
 
   app.all('/api/*', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.', code: 'NOT_FOUND' });
@@ -148,7 +151,7 @@ export function attachAvinnaErrorHandler(app: express.Express): void {
 
     const maybeErr = err as { type?: string; status?: number; message?: string } | null;
     if (maybeErr?.type === 'entity.too.large' || maybeErr?.status === 413) {
-      res.status(413).json({ error: 'Request payload exceeds the 14MB limit.', code: 'PAYLOAD_TOO_LARGE' });
+      res.status(413).json({ error: 'Request payload exceeds the allowed size limit.', code: 'PAYLOAD_TOO_LARGE' });
       return;
     }
 

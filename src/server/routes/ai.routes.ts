@@ -10,7 +10,12 @@ import {
 } from '../../services/ai/providers/gemini.provider.ts';
 import { avinnaAiRouter, isValidImageMagicBytes } from '../../services/ai/router.ts';
 import { AvinnaAIError } from '../../services/ai/types.ts';
-import { requireAuth, requireMcpScope, type AuthenticatedRequest } from '../middleware/auth.ts';
+import {
+  requireAuth,
+  requireInteractiveUser,
+  requireMcpScope,
+  type AuthenticatedRequest,
+} from '../middleware/auth.ts';
 import { idempotencyGuard } from '../middleware/idempotency.ts';
 import { createRateLimiter } from '../middleware/rate-limit.ts';
 
@@ -34,6 +39,13 @@ const generateImageSchema = z.object({
   projectId: z.string().uuid().nullable().optional(),
   seed: z.number().int().min(0).max(2_147_483_647).optional(),
   referenceImageDataUrl: z.string().max(12_000_000).nullable().optional(),
+  extraReferenceDataUrls: z.array(z.string().max(12_000_000)).max(4).optional(),
+  characterId: z.string().uuid().nullable().optional(),
+  characterLock: z.boolean().optional(),
+  outfitId: z.string().uuid().nullable().optional(),
+  locationId: z.string().uuid().nullable().optional(),
+  poseId: z.string().uuid().nullable().optional(),
+  assetCategory: z.string().trim().max(60).optional(),
 });
 
 const describeImageSchema = z.object({
@@ -52,12 +64,104 @@ const creativeBriefSchema = z.object({
   format: z.string().trim().max(100).optional(),
 });
 
-router.get('/providers', (_req, res) => {
-  res.json({ providers: avinnaAiRouter.listProviders() });
+const providerConfigSchema = z.object({
+  id: z.string().trim().min(2).max(60).regex(/^[a-z0-9_-]+$/),
+  name: z.string().trim().min(2).max(120),
+  category: z.enum(['text', 'image', 'video', 'audio']).default('image'),
+  isEnabled: z.boolean().default(true),
+  isFreeTier: z.boolean().default(true),
+  priority: z.number().int().min(1).max(999).default(10),
+  baseUrl: z.string().trim().max(300).default(''),
 });
 
-router.get('/models', (_req, res) => {
-  res.json({ models: avinnaAiRouter.listModels() });
+const modelConfigSchema = z.object({
+  id: z.string().trim().min(2).max(80).regex(/^[a-z0-9._-]+$/),
+  providerId: z.string().trim().min(2).max(60),
+  modelIdentifier: z.string().trim().min(2).max(200),
+  displayName: z.string().trim().min(2).max(140),
+  modality: z.enum(['text', 'image', 'video', 'audio']).default('image'),
+  supportsImageReference: z.boolean().default(false),
+  supportsNegativePrompt: z.boolean().default(true),
+  supportedAspectRatios: z.array(z.string().max(20)).default(['1:1', '16:9', '9:16']),
+  supportedResolutions: z.array(z.string().max(24)).default(['1024x1024']),
+  isFreeTier: z.boolean().default(true),
+  isActive: z.boolean().default(true),
+  description: z.string().trim().max(500).default(''),
+});
+
+router.get('/providers', async (_req, res) => {
+  try {
+    const store = getStore();
+    const defaultUser = await store.getOrCreateDefaultUser();
+    const providers = await avinnaAiRouter.listProvidersForUser(defaultUser.id);
+    res.json({ providers });
+  } catch {
+    res.json({ providers: avinnaAiRouter.listProviders() });
+  }
+});
+
+router.get('/models', async (_req, res) => {
+  try {
+    const store = getStore();
+    const defaultUser = await store.getOrCreateDefaultUser();
+    const models = await avinnaAiRouter.listModelsForUser(defaultUser.id);
+    res.json({ models });
+  } catch {
+    res.json({ models: avinnaAiRouter.listModels() });
+  }
+});
+
+router.get('/provider-configs', requireAuth, requireInteractiveUser, async (req: AuthenticatedRequest, res) => {
+  const configs = await getStore().listAiProviderConfigs(req.authUser!.id);
+  res.json({ configs });
+});
+
+router.post('/provider-configs', requireAuth, requireInteractiveUser, async (req: AuthenticatedRequest, res) => {
+  const parsed = providerConfigSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid provider configuration.', code: 'VALIDATION_ERROR' });
+    return;
+  }
+  const config = await getStore().upsertAiProviderConfig(req.authUser!.id, {
+    ...parsed.data,
+    quotaConfig: {},
+  });
+  res.status(201).json({ config });
+});
+
+router.delete('/provider-configs/:id', requireAuth, requireInteractiveUser, async (req: AuthenticatedRequest, res) => {
+  const id = String(req.params.id || '').trim();
+  const deleted = await getStore().deleteAiProviderConfig(req.authUser!.id, id);
+  if (!deleted) {
+    res.status(404).json({ error: 'Provider config not found.', code: 'NOT_FOUND' });
+    return;
+  }
+  res.json({ deleted: true });
+});
+
+router.get('/model-configs', requireAuth, requireInteractiveUser, async (req: AuthenticatedRequest, res) => {
+  const configs = await getStore().listAiModelConfigs(req.authUser!.id);
+  res.json({ configs });
+});
+
+router.post('/model-configs', requireAuth, requireInteractiveUser, async (req: AuthenticatedRequest, res) => {
+  const parsed = modelConfigSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid model configuration.', code: 'VALIDATION_ERROR' });
+    return;
+  }
+  const config = await getStore().upsertAiModelConfig(req.authUser!.id, parsed.data);
+  res.status(201).json({ config });
+});
+
+router.delete('/model-configs/:id', requireAuth, requireInteractiveUser, async (req: AuthenticatedRequest, res) => {
+  const id = String(req.params.id || '').trim();
+  const deleted = await getStore().deleteAiModelConfig(req.authUser!.id, id);
+  if (!deleted) {
+    res.status(404).json({ error: 'Model config not found.', code: 'NOT_FOUND' });
+    return;
+  }
+  res.json({ deleted: true });
 });
 
 router.get('/usage', requireAuth, requireMcpScope('models:read'), async (req: AuthenticatedRequest, res) => {
@@ -67,6 +171,25 @@ router.get('/usage', requireAuth, requireMcpScope('models:read'), async (req: Au
   } catch (error) {
     res.status(500).json({
       error: error instanceof Error ? error.message : 'Failed to load AI usage logs.',
+      code: 'DATABASE_ERROR',
+    });
+  }
+});
+
+router.get('/jobs', requireAuth, requireMcpScope('generations:read'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const [generations, videoJobs] = await Promise.all([
+      getStore().listGenerations(req.authUser!.id),
+      getStore().listVideoJobs(req.authUser!.id),
+    ]);
+    res.json({
+      queue: generationQueue.list(req.authUser!.id),
+      generations: generations.slice(0, 30),
+      videoJobs: videoJobs.slice(0, 30),
+    });
+  } catch (error) {
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Failed to list AI jobs.',
       code: 'DATABASE_ERROR',
     });
   }
@@ -294,6 +417,13 @@ router.post(
         resolution: parsed.data.resolution,
         seed: parsed.data.seed,
         referenceImageDataUrl: parsed.data.referenceImageDataUrl ?? null,
+        extraReferenceDataUrls: parsed.data.extraReferenceDataUrls,
+        characterId: parsed.data.characterId ?? null,
+        characterLock: parsed.data.characterLock,
+        outfitId: parsed.data.outfitId ?? null,
+        locationId: parsed.data.locationId ?? null,
+        poseId: parsed.data.poseId ?? null,
+        assetCategory: parsed.data.assetCategory,
       });
 
       res.status(201).json({ generation });
@@ -314,6 +444,48 @@ router.post(
     }
   },
 );
+
+router.post('/jobs/:id/retry', requireAuth, requireMcpScope('generations:write'), aiLimiter, async (req: AuthenticatedRequest, res) => {
+  const idCheck = uuidSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    res.status(400).json({ error: 'Invalid generation job ID format.', code: 'INVALID_ID' });
+    return;
+  }
+
+  try {
+    const existing = await getStore().getGeneration(req.authUser!.id, idCheck.data);
+    if (!existing) {
+      res.status(404).json({ error: 'Generation job not found.', code: 'NOT_FOUND' });
+      return;
+    }
+
+    const generation = await avinnaAiRouter.routeImageGeneration({
+      userId: req.authUser!.id,
+      projectId: existing.projectId,
+      prompt: existing.prompt,
+      enhancedPrompt: existing.enhancedPrompt,
+      negativePrompt: existing.negativePrompt,
+      modelId: existing.modelId ?? undefined,
+      aspectRatio: existing.aspectRatio,
+      resolution: existing.resolution,
+      seed: existing.seed ?? undefined,
+    });
+    res.status(201).json({ generation });
+  } catch (error) {
+    if (error instanceof AvinnaAIError) {
+      res.status(error.httpStatus).json({
+        error: error.message,
+        code: error.code,
+        provider: error.providerId,
+      });
+      return;
+    }
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Retry failed.',
+      code: 'GENERATION_ERROR',
+    });
+  }
+});
 
 router.post('/generate/video', requireAuth, requireMcpScope('generations:write'), (_req, res) => {
   res.status(501).json({
@@ -364,4 +536,3 @@ router.get('/jobs/:id', requireAuth, requireMcpScope('generations:read'), async 
 });
 
 export default router;
-

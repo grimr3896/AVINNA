@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Copy, Cpu, KeyRound, Network, Plug, RefreshCw, Trash2 } from 'lucide-react';
+import { Check, Copy, Cpu, KeyRound, Network, Plug, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import {
   Button,
@@ -14,7 +14,7 @@ import {
 } from '../../components/ui/primitives.tsx';
 import { avinnaApi } from '../../lib/api-client.ts';
 import { formatShortDate } from '../../lib/utils.ts';
-import type { MCPClientType, MCPConnectionRecord } from '../../shared/types.ts';
+import type { AIModality, MCPClientType, MCPConnectionRecord } from '../../shared/types.ts';
 
 const ALL_MCP_SCOPES = [
   { id: 'projects:read', label: 'projects:read' },
@@ -23,6 +23,8 @@ const ALL_MCP_SCOPES = [
   { id: 'generations:write', label: 'generations:write' },
   { id: 'models:read', label: 'models:read' },
   { id: 'characters:read', label: 'characters:read' },
+  { id: 'libraries:read', label: 'libraries:read' },
+  { id: 'productions:read', label: 'productions:read' },
 ] as const;
 
 const RESOLUTION_OPTIONS = [
@@ -34,15 +36,65 @@ const RESOLUTION_OPTIONS = [
 ] as const;
 
 export function AIModelsView() {
+  const queryClient = useQueryClient();
   const [modalityFilter, setModalityFilter] = useState<'all' | 'image' | 'text' | 'video'>('all');
+  const [showAdd, setShowAdd] = useState(false);
+  const [customId, setCustomId] = useState('');
+  const [providerId, setProviderId] = useState('');
+  const [modelIdentifier, setModelIdentifier] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [modality, setModality] = useState<AIModality>('image');
+  const [description, setDescription] = useState('');
+  const [supportsRef, setSupportsRef] = useState(true);
+  const [supportsNeg, setSupportsNeg] = useState(true);
+  const [formError, setFormError] = useState<string | null>(null);
+
   const modelsQuery = useQuery({
     queryKey: ['ai', 'models'],
     queryFn: avinnaApi.listModels,
   });
 
+  const customModelsQuery = useQuery({
+    queryKey: ['ai', 'model-configs'],
+    queryFn: avinnaApi.listModelConfigs,
+  });
+
+  const providersQuery = useQuery({
+    queryKey: ['ai', 'providers'],
+    queryFn: avinnaApi.listProviders,
+  });
+
+  const saveModelMutation = useMutation({
+    mutationFn: avinnaApi.saveModelConfig,
+    onSuccess: async () => {
+      setShowAdd(false);
+      setCustomId('');
+      setProviderId('');
+      setModelIdentifier('');
+      setDisplayName('');
+      setDescription('');
+      setFormError(null);
+      await queryClient.invalidateQueries({ queryKey: ['ai', 'models'] });
+      await queryClient.invalidateQueries({ queryKey: ['ai', 'model-configs'] });
+    },
+    onError: (err) => {
+      setFormError(err instanceof Error ? err.message : 'Unable to save custom model config.');
+    },
+  });
+
+  const deleteModelMutation = useMutation({
+    mutationFn: avinnaApi.deleteModelConfig,
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['ai', 'models'] });
+      await queryClient.invalidateQueries({ queryKey: ['ai', 'model-configs'] });
+    },
+  });
+
   const models = (modelsQuery.data?.models ?? []).filter((m) =>
     modalityFilter === 'all' ? true : m.modality === modalityFilter,
   );
+  const customModels = customModelsQuery.data?.configs ?? [];
+  const providers = providersQuery.data?.providers ?? [];
 
   return (
     <div className="space-y-6">
@@ -63,19 +115,151 @@ export function AIModelsView() {
             </button>
           ))}
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
           <span className="text-xs text-[#8E8EA4] tabular-nums">{models.length} registered</span>
           <Button
             variant="ghost"
             size="sm"
             disabled={modelsQuery.isFetching}
-            onClick={() => modelsQuery.refetch()}
+            onClick={() => void modelsQuery.refetch()}
           >
             <RefreshCw className={`w-3.5 h-3.5 ${modelsQuery.isFetching ? 'animate-spin' : ''}`} />
             Refresh
           </Button>
+          <Button variant="primary" size="sm" onClick={() => setShowAdd((v) => !v)}>
+            <Plus className="w-3.5 h-3.5" />
+            Register Model
+          </Button>
         </div>
       </div>
+
+      {showAdd ? (
+        <Surface className="p-5 space-y-4">
+          <div className="space-y-1">
+            <h3 className="font-display text-base font-semibold text-white">
+              Register Custom Model Definition
+            </h3>
+            <p className="text-xs text-[#8E8EA4]">
+              Bind a model identifier to a configured provider slug without storing credentials in the browser.
+            </p>
+          </div>
+          {formError ? <InlineBanner tone="error" title="Model Error" message={formError} /> : null}
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            <div className="space-y-1">
+              <label htmlFor="mc-id" className="block text-xs text-[#C4C4D4]">Config Slug</label>
+              <Input
+                id="mc-id"
+                value={customId}
+                onChange={(e) => setCustomId(e.target.value)}
+                placeholder="custom-flux-dev"
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="mc-provider" className="block text-xs text-[#C4C4D4]">Provider Slug</label>
+              <Input
+                id="mc-provider"
+                list="provider-slugs-list"
+                value={providerId}
+                onChange={(e) => setProviderId(e.target.value)}
+                placeholder="custom-provider"
+              />
+              <datalist id="provider-slugs-list">
+                {providers.map((p) => (
+                  <option key={p.id} value={p.id} />
+                ))}
+              </datalist>
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="mc-modality" className="block text-xs text-[#C4C4D4]">Modality</label>
+              <Select
+                id="mc-modality"
+                value={modality}
+                onChange={(e) => setModality(e.target.value as AIModality)}
+              >
+                <option value="image">Image</option>
+                <option value="video">Video</option>
+                <option value="text">Text</option>
+                <option value="audio">Audio</option>
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="mc-name" className="block text-xs text-[#C4C4D4]">Display Name</label>
+              <Input
+                id="mc-name"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="My Custom Image Model"
+              />
+            </div>
+            <div className="space-y-1 sm:col-span-2">
+              <label htmlFor="mc-ident" className="block text-xs text-[#C4C4D4]">Upstream Model Identifier</label>
+              <Input
+                id="mc-ident"
+                value={modelIdentifier}
+                onChange={(e) => setModelIdentifier(e.target.value)}
+                placeholder="org/model-identifier"
+              />
+            </div>
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="mc-desc" className="block text-xs text-[#C4C4D4]">Description</label>
+            <Input
+              id="mc-desc"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Capabilities and intended production usage..."
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-4 text-xs text-[#C4C4D4]">
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={supportsRef}
+                onChange={(e) => setSupportsRef(e.target.checked)}
+                className="accent-[#8B5CF6]"
+              />
+              Supports Reference Image
+            </label>
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={supportsNeg}
+                onChange={(e) => setSupportsNeg(e.target.checked)}
+                className="accent-[#8B5CF6]"
+              />
+              Supports Negative Prompt
+            </label>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={!customId.trim() || !providerId.trim() || !modelIdentifier.trim() || !displayName.trim() || saveModelMutation.isPending}
+              onClick={() =>
+                saveModelMutation.mutate({
+                  id: customId.trim(),
+                  providerId: providerId.trim(),
+                  modelIdentifier: modelIdentifier.trim(),
+                  displayName: displayName.trim(),
+                  modality,
+                  supportsImageReference: supportsRef,
+                  supportsNegativePrompt: supportsNeg,
+                  supportedAspectRatios: ['1:1', '16:9', '9:16'],
+                  supportedResolutions: ['1024x1024'],
+                  isFreeTier: true,
+                  isActive: true,
+                  description: description.trim(),
+                })
+              }
+            >
+              {saveModelMutation.isPending ? 'Saving...' : 'Save Model Config'}
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setShowAdd(false)}>
+              Cancel
+            </Button>
+          </div>
+        </Surface>
+      ) : null}
 
       {modelsQuery.isError ? (
         <InlineBanner
@@ -100,7 +284,7 @@ export function AIModelsView() {
         <EmptyState
           icon={<Cpu className="w-5 h-5" />}
           title="No models match this modality"
-          description="Try switching the modality filter above or refresh the AI registry."
+          description="Try switching the modality filter above or register a custom model definition."
           action={
             modalityFilter !== 'all' ? (
               <Button variant="secondary" size="sm" onClick={() => setModalityFilter('all')}>
@@ -186,11 +370,46 @@ export function AIModelsView() {
           </Surface>
         </>
       )}
+
+      {customModels.length > 0 ? (
+        <Surface className="p-5 space-y-3">
+          <h3 className="font-display text-sm font-semibold text-white">Custom Registered Models</h3>
+          <div className="divide-y divide-white/[0.07]">
+            {customModels.map((cm) => (
+              <div key={cm.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                <div className="min-w-0">
+                  <div className="text-white font-medium">{cm.displayName}</div>
+                  <div className="font-mono text-[#7A7A90]">
+                    {cm.id} · {cm.providerId} · {cm.modelIdentifier}
+                  </div>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => deleteModelMutation.mutate(cm.id)}
+                  title="Remove custom model"
+                >
+                  <Trash2 className="w-3.5 h-3.5 text-[#FCA5A5]" />
+                </Button>
+              </div>
+            ))}
+          </div>
+        </Surface>
+      ) : null}
     </div>
   );
 }
 
 export function IntegrationsView() {
+  const queryClient = useQueryClient();
+  const [showAddProvider, setShowAddProvider] = useState(false);
+  const [provId, setProvId] = useState('');
+  const [provName, setProvName] = useState('');
+  const [provCat, setProvCat] = useState<AIModality>('image');
+  const [provBaseUrl, setProvBaseUrl] = useState('');
+  const [provPriority, setProvPriority] = useState(10);
+  const [provError, setProvError] = useState<string | null>(null);
+
   const healthQuery = useQuery({
     queryKey: ['health'],
     queryFn: avinnaApi.getHealth,
@@ -201,8 +420,40 @@ export function IntegrationsView() {
     queryFn: avinnaApi.listUsage,
   });
 
+  const customProvidersQuery = useQuery({
+    queryKey: ['ai', 'provider-configs'],
+    queryFn: avinnaApi.listProviderConfigs,
+  });
+
+  const saveProviderMutation = useMutation({
+    mutationFn: avinnaApi.saveProviderConfig,
+    onSuccess: async () => {
+      setShowAddProvider(false);
+      setProvId('');
+      setProvName('');
+      setProvBaseUrl('');
+      setProvError(null);
+      await queryClient.invalidateQueries({ queryKey: ['health'] });
+      await queryClient.invalidateQueries({ queryKey: ['ai', 'providers'] });
+      await queryClient.invalidateQueries({ queryKey: ['ai', 'provider-configs'] });
+    },
+    onError: (err) => {
+      setProvError(err instanceof Error ? err.message : 'Unable to save provider configuration.');
+    },
+  });
+
+  const deleteProviderMutation = useMutation({
+    mutationFn: avinnaApi.deleteProviderConfig,
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['health'] });
+      await queryClient.invalidateQueries({ queryKey: ['ai', 'providers'] });
+      await queryClient.invalidateQueries({ queryKey: ['ai', 'provider-configs'] });
+    },
+  });
+
   const health = healthQuery.data;
   const logs = usageQuery.data?.logs ?? [];
+  const customProviders = customProvidersQuery.data?.configs ?? [];
   const isRefreshing = healthQuery.isFetching || usageQuery.isFetching;
 
   return (
@@ -211,18 +462,24 @@ export function IntegrationsView() {
         <p className="text-xs text-[#8E8EA4]">
           Live status of modular server-side AI providers, storage layers, and router telemetry.
         </p>
-        <Button
-          variant="secondary"
-          size="sm"
-          disabled={isRefreshing}
-          onClick={() => {
-            void healthQuery.refetch();
-            void usageQuery.refetch();
-          }}
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
-          {isRefreshing ? 'Refreshing...' : 'Refresh Status'}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={isRefreshing}
+            onClick={() => {
+              void healthQuery.refetch();
+              void usageQuery.refetch();
+            }}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+            {isRefreshing ? 'Refreshing...' : 'Refresh Status'}
+          </Button>
+          <Button variant="primary" size="sm" onClick={() => setShowAddProvider((v) => !v)}>
+            <Plus className="w-3.5 h-3.5" />
+            Register Custom Provider
+          </Button>
+        </div>
       </div>
 
       <InlineBanner
@@ -230,6 +487,77 @@ export function IntegrationsView() {
         title="Server-Side Secrets Policy"
         message="All AI provider keys and database credentials are managed strictly on the server via environment variables and AI Studio Secrets. Browser clients never read or submit secret keys."
       />
+
+      {showAddProvider ? (
+        <Surface className="p-5 space-y-4">
+          <div className="space-y-1">
+            <h3 className="font-display text-base font-semibold text-white">
+              Register Custom Provider Metadata
+            </h3>
+            <p className="text-xs text-[#8E8EA4]">
+              Define provider endpoints and routing priority. Supply matching API credentials via server environment variables when ready.
+            </p>
+          </div>
+          {provError ? <InlineBanner tone="error" title="Provider Error" message={provError} /> : null}
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="space-y-1">
+              <label htmlFor="pc-id" className="block text-xs text-[#C4C4D4]">Provider Slug</label>
+              <Input id="pc-id" value={provId} onChange={(e) => setProvId(e.target.value)} placeholder="custom-inference" />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="pc-name" className="block text-xs text-[#C4C4D4]">Display Name</label>
+              <Input id="pc-name" value={provName} onChange={(e) => setProvName(e.target.value)} placeholder="Custom Free Endpoint" />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="pc-cat" className="block text-xs text-[#C4C4D4]">Modality</label>
+              <Select id="pc-cat" value={provCat} onChange={(e) => setProvCat(e.target.value as AIModality)}>
+                <option value="image">Image</option>
+                <option value="video">Video</option>
+                <option value="text">Text</option>
+                <option value="audio">Audio</option>
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="pc-prio" className="block text-xs text-[#C4C4D4]">Priority</label>
+              <Input
+                id="pc-prio"
+                type="number"
+                min={1}
+                max={100}
+                value={provPriority}
+                onChange={(e) => setProvPriority(Number(e.target.value))}
+              />
+            </div>
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="pc-url" className="block text-xs text-[#C4C4D4]">Base Endpoint URL (Optional)</label>
+            <Input id="pc-url" value={provBaseUrl} onChange={(e) => setProvBaseUrl(e.target.value)} placeholder="https://api.example.com/v1" />
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={!provId.trim() || !provName.trim() || saveProviderMutation.isPending}
+              onClick={() =>
+                saveProviderMutation.mutate({
+                  id: provId.trim(),
+                  name: provName.trim(),
+                  category: provCat,
+                  isEnabled: true,
+                  isFreeTier: true,
+                  priority: provPriority,
+                  baseUrl: provBaseUrl.trim(),
+                })
+              }
+            >
+              {saveProviderMutation.isPending ? 'Saving...' : 'Save Provider Config'}
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setShowAddProvider(false)}>
+              Cancel
+            </Button>
+          </div>
+        </Surface>
+      ) : null}
 
       {health?.configurationWarnings?.length ? (
         <div className="space-y-2">
@@ -332,6 +660,33 @@ export function IntegrationsView() {
             </div>
           </Surface>
         </div>
+      ) : null}
+
+      {customProviders.length > 0 ? (
+        <Surface className="p-5 space-y-3">
+          <h3 className="font-display text-sm font-semibold text-white">Custom Registered Providers</h3>
+          <div className="divide-y divide-white/[0.07]">
+            {customProviders.map((cp) => (
+              <div key={cp.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                <div className="min-w-0">
+                  <div className="text-white font-medium">{cp.name}</div>
+                  <div className="font-mono text-[#7A7A90]">
+                    {cp.id} · {cp.category} · priority {cp.priority}
+                    {cp.baseUrl ? ` · ${cp.baseUrl}` : ''}
+                  </div>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => deleteProviderMutation.mutate(cp.id)}
+                  title="Remove custom provider"
+                >
+                  <Trash2 className="w-3.5 h-3.5 text-[#FCA5A5]" />
+                </Button>
+              </div>
+            ))}
+          </div>
+        </Surface>
       ) : null}
 
       <div className="space-y-3">
@@ -529,16 +884,18 @@ export function MCPConnectionsView() {
             <div className="font-mono text-xs text-white break-all">{mcpUrl}</div>
             <div className="text-xs text-[#7A7A90]">
               Run locally with <span className="font-mono text-[#B4B4C6]">npm run mcp:dev</span> or
-              deploy <span className="font-mono text-[#B4B4C6]">mcp-server/</span> to Railway.
+              deploy <span className="font-mono text-[#B4B4C6]">mcp-server/</span> independently.
             </div>
           </div>
 
           <div className="rounded-lg bg-[#101016] border border-white/[0.07] p-4 space-y-1.5">
-            <div className="text-xs font-medium text-[#C4B5FD]">Registered MCP Tools (10)</div>
+            <div className="text-xs font-medium text-[#C4B5FD]">Registered MCP Tools (19)</div>
             <p className="font-mono text-[11px] text-[#9E9EB2] leading-relaxed">
-              avinna_status · list_projects · create_project · list_generations · generate_image ·
-              get_generation_status · get_available_models · get_provider_status · enhance_prompt ·
-              list_characters
+              avinna_status · list_projects · create_project · update_project · list_generations ·
+              get_asset_details · generate_image · get_generation_status · get_available_models ·
+              get_provider_status · enhance_prompt · list_characters · get_character_details ·
+              list_outfits · list_locations · list_poses · list_video_jobs · list_ad_campaigns ·
+              list_film_projects
             </p>
           </div>
         </div>
@@ -614,7 +971,7 @@ export function MCPConnectionsView() {
 
         <div className="space-y-2 pt-1">
           <div className="text-xs text-[#C4C4D4]">Allowed Token Scopes</div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {ALL_MCP_SCOPES.map((scope) => {
               const checked = selectedScopes.includes(scope.id);
               return (
@@ -731,19 +1088,38 @@ export function SettingsView() {
   const [autoEnhancePrompts, setAutoEnhancePrompts] = useState(
     Boolean(user.preferences.autoEnhancePrompts),
   );
+  const [theme, setTheme] = useState<'obsidian' | 'slate' | 'midnight'>(
+    user.preferences.theme ?? 'obsidian',
+  );
+  const [compactDensity, setCompactDensity] = useState(Boolean(user.preferences.compactDensity));
+  const [sessionTimeoutMinutes, setSessionTimeoutMinutes] = useState(
+    user.preferences.sessionTimeoutMinutes ?? 60,
+  );
+  const [notifyOnJobComplete, setNotifyOnJobComplete] = useState(
+    user.preferences.notifyOnJobComplete ?? true,
+  );
+  const [notifyOnQuotaWarning, setNotifyOnQuotaWarning] = useState(
+    user.preferences.notifyOnQuotaWarning ?? true,
+  );
+  const [notifyOnMcpActivity, setNotifyOnMcpActivity] = useState(
+    user.preferences.notifyOnMcpActivity ?? false,
+  );
   const [savedNotice, setSavedNotice] = useState(false);
+
+  const healthQuery = useQuery({ queryKey: ['health'], queryFn: avinnaApi.getHealth });
 
   useEffect(() => {
     setDisplayName(user.displayName);
     setDefaultAspectRatio(user.preferences.defaultAspectRatio ?? '1:1');
     setDefaultResolution(user.preferences.defaultResolution ?? '1024x1024');
     setAutoEnhancePrompts(Boolean(user.preferences.autoEnhancePrompts));
-  }, [
-    user.displayName,
-    user.preferences.defaultAspectRatio,
-    user.preferences.defaultResolution,
-    user.preferences.autoEnhancePrompts,
-  ]);
+    setTheme(user.preferences.theme ?? 'obsidian');
+    setCompactDensity(Boolean(user.preferences.compactDensity));
+    setSessionTimeoutMinutes(user.preferences.sessionTimeoutMinutes ?? 60);
+    setNotifyOnJobComplete(user.preferences.notifyOnJobComplete ?? true);
+    setNotifyOnQuotaWarning(user.preferences.notifyOnQuotaWarning ?? true);
+    setNotifyOnMcpActivity(user.preferences.notifyOnMcpActivity ?? false);
+  }, [user]);
 
   const updateMutation = useMutation({
     mutationFn: () =>
@@ -753,6 +1129,12 @@ export function SettingsView() {
           defaultAspectRatio,
           defaultResolution,
           autoEnhancePrompts,
+          theme,
+          compactDensity,
+          sessionTimeoutMinutes,
+          notifyOnJobComplete,
+          notifyOnQuotaWarning,
+          notifyOnMcpActivity,
         },
       }),
     onSuccess: (res) => {
@@ -763,12 +1145,12 @@ export function SettingsView() {
   });
 
   return (
-    <div className="max-w-2xl space-y-6">
+    <div className="max-w-3xl space-y-6">
       <Surface className="p-5 sm:p-6 space-y-5">
         <div className="space-y-1">
-          <h2 className="font-display text-lg font-semibold text-white">Studio Profile</h2>
+          <h2 className="font-display text-lg font-semibold text-white">Studio Profile & Preferences</h2>
           <p className="text-xs text-[#8E8EA4]">
-            Manage your workspace identity and default creative parameters.
+            Manage your workspace identity, default creative parameters, theme, notifications, and session behavior.
           </p>
         </div>
 
@@ -846,22 +1228,104 @@ export function SettingsView() {
             </div>
           </div>
 
-          <label className="flex items-start gap-3 rounded-lg bg-[#101016] border border-white/[0.08] p-3.5 cursor-pointer hover:border-white/20">
-            <input
-              type="checkbox"
-              checked={autoEnhancePrompts}
-              onChange={(e) => setAutoEnhancePrompts(e.target.checked)}
-              className="accent-[#8B5CF6] mt-0.5 w-4 h-4 shrink-0"
-            />
-            <span className="space-y-0.5">
-              <span className="block text-xs font-medium text-white">
-                Prefer Enhanced Prompts in Image Studio
+          <div className="grid sm:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <label htmlFor="settings-theme" className="block text-xs font-medium text-[#C4C4D4]">
+                Workspace Appearance
+              </label>
+              <Select
+                id="settings-theme"
+                value={theme}
+                onChange={(e) => setTheme(e.target.value as 'obsidian' | 'slate' | 'midnight')}
+              >
+                <option value="obsidian">Obsidian Dark (Default)</option>
+                <option value="midnight">Midnight Deep</option>
+                <option value="slate">Slate Graphite</option>
+              </Select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="settings-timeout" className="block text-xs font-medium text-[#C4C4D4]">
+                Session Timeout (Minutes)
+              </label>
+              <Select
+                id="settings-timeout"
+                value={String(sessionTimeoutMinutes)}
+                onChange={(e) => setSessionTimeoutMinutes(Number(e.target.value))}
+              >
+                <option value="15">15 minutes</option>
+                <option value="30">30 minutes</option>
+                <option value="60">60 minutes</option>
+                <option value="240">4 hours</option>
+                <option value="1440">24 hours</option>
+              </Select>
+            </div>
+          </div>
+
+          <div className="space-y-2.5 pt-1">
+            <div className="text-xs font-medium text-[#C4C4D4]">Studio Behavior & Notifications</div>
+            <label className="flex items-start gap-3 rounded-lg bg-[#101016] border border-white/[0.08] p-3 cursor-pointer hover:border-white/20">
+              <input
+                type="checkbox"
+                checked={autoEnhancePrompts}
+                onChange={(e) => setAutoEnhancePrompts(e.target.checked)}
+                className="accent-[#8B5CF6] mt-0.5 w-4 h-4 shrink-0"
+              />
+              <span className="space-y-0.5">
+                <span className="block text-xs font-medium text-white">
+                  Prefer Enhanced Prompts in Image Studio
+                </span>
+                <span className="block text-xs text-[#8E8EA4]">
+                  Store preference for prompt-enhancement workflows when drafting new visuals.
+                </span>
               </span>
-              <span className="block text-xs text-[#8E8EA4]">
-                Store preference for prompt-enhancement workflows when drafting new visuals.
+            </label>
+
+            <label className="flex items-start gap-3 rounded-lg bg-[#101016] border border-white/[0.08] p-3 cursor-pointer hover:border-white/20">
+              <input
+                type="checkbox"
+                checked={compactDensity}
+                onChange={(e) => setCompactDensity(e.target.checked)}
+                className="accent-[#8B5CF6] mt-0.5 w-4 h-4 shrink-0"
+              />
+              <span className="space-y-0.5">
+                <span className="block text-xs font-medium text-white">Compact Workspace Density</span>
+                <span className="block text-xs text-[#8E8EA4]">
+                  Reduce container padding across studios to fit more controls in view.
+                </span>
               </span>
-            </span>
-          </label>
+            </label>
+
+            <label className="flex items-start gap-3 rounded-lg bg-[#101016] border border-white/[0.08] p-3 cursor-pointer hover:border-white/20">
+              <input
+                type="checkbox"
+                checked={notifyOnJobComplete}
+                onChange={(e) => setNotifyOnJobComplete(e.target.checked)}
+                className="accent-[#8B5CF6] mt-0.5 w-4 h-4 shrink-0"
+              />
+              <span className="text-xs text-white font-medium">Notify when generation or FFmpeg clip jobs finish</span>
+            </label>
+
+            <label className="flex items-start gap-3 rounded-lg bg-[#101016] border border-white/[0.08] p-3 cursor-pointer hover:border-white/20">
+              <input
+                type="checkbox"
+                checked={notifyOnQuotaWarning}
+                onChange={(e) => setNotifyOnQuotaWarning(e.target.checked)}
+                className="accent-[#8B5CF6] mt-0.5 w-4 h-4 shrink-0"
+              />
+              <span className="text-xs text-white font-medium">Show clear free-tier quota warnings (never auto-bill)</span>
+            </label>
+
+            <label className="flex items-start gap-3 rounded-lg bg-[#101016] border border-white/[0.08] p-3 cursor-pointer hover:border-white/20">
+              <input
+                type="checkbox"
+                checked={notifyOnMcpActivity}
+                onChange={(e) => setNotifyOnMcpActivity(e.target.checked)}
+                className="accent-[#8B5CF6] mt-0.5 w-4 h-4 shrink-0"
+              />
+              <span className="text-xs text-white font-medium">Track external MCP client activity</span>
+            </label>
+          </div>
         </div>
 
         <div className="flex items-center justify-start pt-2 border-t border-white/[0.08]">
@@ -874,7 +1338,32 @@ export function SettingsView() {
           </Button>
         </div>
       </Surface>
+
+      {healthQuery.data ? (
+        <Surface className="p-5 sm:p-6 space-y-3">
+          <h3 className="font-display text-base font-semibold text-white">Runtime Storage & FFmpeg Diagnostics</h3>
+          <div className="grid sm:grid-cols-2 gap-3 text-xs">
+            <div className="rounded-lg bg-[#101016] border border-white/[0.07] p-3">
+              <div className="text-[#7A7A90]">Persistence Layer</div>
+              <div className="font-mono text-white mt-0.5">{healthQuery.data.persistenceBackend}</div>
+            </div>
+            <div className="rounded-lg bg-[#101016] border border-white/[0.07] p-3">
+              <div className="text-[#7A7A90]">Asset Storage</div>
+              <div className="font-mono text-white mt-0.5">{healthQuery.data.storageBackend}</div>
+            </div>
+            <div className="rounded-lg bg-[#101016] border border-white/[0.07] p-3">
+              <div className="text-[#7A7A90]">FFmpeg / FFprobe</div>
+              <div className="font-mono text-white mt-0.5">
+                {healthQuery.data.ffmpegAvailable ? 'Installed & Ready' : 'Not detected'}
+              </div>
+            </div>
+            <div className="rounded-lg bg-[#101016] border border-white/[0.07] p-3">
+              <div className="text-[#7A7A90]">MCP Endpoint</div>
+              <div className="font-mono text-white mt-0.5 break-all">{healthQuery.data.mcpEndpointUrl}</div>
+            </div>
+          </div>
+        </Surface>
+      ) : null}
     </div>
   );
 }
-

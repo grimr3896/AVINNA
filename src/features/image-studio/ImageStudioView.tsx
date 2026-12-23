@@ -1,12 +1,17 @@
 import { useEffect, useMemo, useState, type ChangeEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  CheckSquare,
   Download,
   Heart,
   ImageIcon,
+  Lock,
+  Plus,
   RefreshCw,
+  RotateCcw,
   Sparkles,
   Trash2,
+  Unlock,
   Upload,
   X,
 } from 'lucide-react';
@@ -32,6 +37,10 @@ export interface ImageStudioSeedPrompt {
   aspectRatio?: string;
   modelId?: string;
   projectId?: string | null;
+  characterId?: string;
+  outfitId?: string;
+  locationId?: string;
+  poseId?: string;
 }
 
 export function ImageStudioView({
@@ -54,11 +63,22 @@ export function ImageStudioView({
     user.preferences.defaultResolution ?? '1024x1024',
   );
   const [projectId, setProjectId] = useState<string>(seedRequest?.projectId ?? '');
+  const [characterId, setCharacterId] = useState<string>(seedRequest?.characterId ?? '');
+  const [characterLock, setCharacterLock] = useState<boolean>(true);
+  const [outfitId, setOutfitId] = useState<string>(seedRequest?.outfitId ?? '');
+  const [locationId, setLocationId] = useState<string>(seedRequest?.locationId ?? '');
+  const [poseId, setPoseId] = useState<string>(seedRequest?.poseId ?? '');
+
   const [seedInput, setSeedInput] = useState<string>('');
   const [referenceDataUrl, setReferenceDataUrl] = useState<string | null>(null);
+  const [extraReferences, setExtraReferences] = useState<string[]>([]);
   const [referenceAnalysis, setReferenceAnalysis] = useState<string | null>(null);
   const [activeGeneration, setActiveGeneration] = useState<GenerationRecord | null>(null);
   const [pendingDelete, setPendingDelete] = useState<GenerationRecord | null>(null);
+
+  const [bulkMode, setBulkMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+
   const [feedbackError, setFeedbackError] = useState<{
     title: string;
     message: string;
@@ -67,36 +87,32 @@ export function ImageStudioView({
 
   useEffect(() => {
     if (seedRequest) {
-      setPrompt(seedRequest.prompt);
+      if (seedRequest.prompt) setPrompt(seedRequest.prompt);
       if (seedRequest.negativePrompt !== undefined) setNegativePrompt(seedRequest.negativePrompt);
       if (seedRequest.aspectRatio) setAspectRatio(seedRequest.aspectRatio);
       if (seedRequest.modelId) setSelectedModelId(seedRequest.modelId);
       if (seedRequest.projectId) setProjectId(seedRequest.projectId);
+      if (seedRequest.characterId) {
+        setCharacterId(seedRequest.characterId);
+        setCharacterLock(true);
+      }
+      if (seedRequest.outfitId) setOutfitId(seedRequest.outfitId);
+      if (seedRequest.locationId) setLocationId(seedRequest.locationId);
+      if (seedRequest.poseId) setPoseId(seedRequest.poseId);
     } else {
       setAspectRatio(user.preferences.defaultAspectRatio || '1:1');
       setResolution(user.preferences.defaultResolution || '1024x1024');
     }
   }, [seedRequest, user.preferences.defaultAspectRatio, user.preferences.defaultResolution]);
 
-  const modelsQuery = useQuery({
-    queryKey: ['ai', 'models'],
-    queryFn: avinnaApi.listModels,
-  });
-
-  const providersQuery = useQuery({
-    queryKey: ['ai', 'providers'],
-    queryFn: avinnaApi.listProviders,
-  });
-
-  const projectsQuery = useQuery({
-    queryKey: ['projects'],
-    queryFn: avinnaApi.listProjects,
-  });
-
-  const historyQuery = useQuery({
-    queryKey: ['generations', 'image'],
-    queryFn: () => avinnaApi.listGenerations(),
-  });
+  const modelsQuery = useQuery({ queryKey: ['ai', 'models'], queryFn: avinnaApi.listModels });
+  const providersQuery = useQuery({ queryKey: ['ai', 'providers'], queryFn: avinnaApi.listProviders });
+  const projectsQuery = useQuery({ queryKey: ['projects'], queryFn: avinnaApi.listProjects });
+  const charactersQuery = useQuery({ queryKey: ['characters'], queryFn: avinnaApi.listCharacters });
+  const outfitsQuery = useQuery({ queryKey: ['outfits'], queryFn: avinnaApi.listOutfits });
+  const locationsQuery = useQuery({ queryKey: ['locations'], queryFn: avinnaApi.listLocations });
+  const posesQuery = useQuery({ queryKey: ['poses'], queryFn: avinnaApi.listPoses });
+  const historyQuery = useQuery({ queryKey: ['generations', 'image'], queryFn: () => avinnaApi.listGenerations() });
 
   const imageModels = useMemo(
     () => (modelsQuery.data?.models ?? []).filter((m) => m.modality === 'image' && m.isActive),
@@ -117,35 +133,27 @@ export function ImageStudioView({
     : ['1024x1024', '1280x720', '720x1280'];
 
   useEffect(() => {
-    if (!availableAspectRatios.includes(aspectRatio)) {
-      setAspectRatio(availableAspectRatios[0] ?? '1:1');
-    }
-    if (!availableResolutions.includes(resolution)) {
-      setResolution(availableResolutions[0] ?? '1024x1024');
-    }
+    if (!availableAspectRatios.includes(aspectRatio)) setAspectRatio(availableAspectRatios[0] ?? '1:1');
+    if (!availableResolutions.includes(resolution)) setResolution(availableResolutions[0] ?? '1024x1024');
   }, [selectedModelId, availableAspectRatios, availableResolutions, aspectRatio, resolution]);
 
+  const selectedCharacter = useMemo(
+    () => (charactersQuery.data?.characters ?? []).find((c) => c.id === characterId) ?? null,
+    [charactersQuery.data, characterId],
+  );
+
   const enhanceMutation = useMutation({
-    mutationFn: () =>
-      avinnaApi.enhancePrompt({
-        prompt,
-        aspectRatio,
-      }),
+    mutationFn: () => avinnaApi.enhancePrompt({ prompt, aspectRatio }),
     onSuccess: (res) => {
       setEnhancedPrompt(res.enhancedPrompt);
-      if (!negativePrompt.trim()) {
-        setNegativePrompt(res.negativePromptSuggestion);
-      }
+      if (!negativePrompt.trim()) setNegativePrompt(res.negativePromptSuggestion);
       setCreativeNotes(res.creativeNotes);
       setFeedbackError(null);
     },
     onError: (err) => {
       const apiErr = err instanceof ApiError ? err : null;
       setFeedbackError({
-        title:
-          apiErr?.code === 'QUOTA_EXHAUSTED'
-            ? 'Gemini Free Quota Exhausted'
-            : 'Prompt Enhancement Unavailable',
+        title: apiErr?.code === 'QUOTA_EXHAUSTED' ? 'Gemini Free Quota Exhausted' : 'Prompt Enhancement Unavailable',
         message: err instanceof Error ? err.message : 'Unable to enhance prompt.',
         tone: apiErr?.code === 'QUOTA_EXHAUSTED' ? 'warning' : 'error',
       });
@@ -160,9 +168,7 @@ export function ImageStudioView({
       }),
     onSuccess: (res) => {
       setReferenceAnalysis(`${res.description} (${res.visualTraits})`);
-      if (!prompt.trim()) {
-        setPrompt(res.description);
-      }
+      if (!prompt.trim()) setPrompt(res.description);
       setFeedbackError(null);
     },
     onError: (err) => {
@@ -191,6 +197,12 @@ export function ImageStudioView({
         projectId: projectId || null,
         seed: seedInput.trim() ? Number(seedInput.trim()) : undefined,
         referenceImageDataUrl: referenceDataUrl,
+        extraReferenceDataUrls: extraReferences,
+        characterId: characterId || null,
+        characterLock,
+        outfitId: outfitId || null,
+        locationId: locationId || null,
+        poseId: poseId || null,
       }),
     onSuccess: async (res) => {
       setActiveGeneration(res.generation);
@@ -207,7 +219,7 @@ export function ImageStudioView({
           apiErr?.code === 'QUOTA_EXHAUSTED'
             ? 'Free-Tier Quota Exhausted'
             : apiErr?.code === 'PROVIDER_NOT_CONFIGURED'
-              ? 'Image Provider Credentials Required'
+              ? 'Image Provider Unconfigured'
               : 'Generation Failed',
         message: err instanceof Error ? err.message : 'Image generation failed.',
         tone: apiErr?.code === 'PROVIDER_NOT_CONFIGURED' ? 'warning' : 'error',
@@ -215,21 +227,28 @@ export function ImageStudioView({
     },
   });
 
+  const retryMutation = useMutation({
+    mutationFn: avinnaApi.retryGenerationJob,
+    onSuccess: async (res) => {
+      setActiveGeneration(res.generation);
+      setFeedbackError(null);
+      await queryClient.invalidateQueries({ queryKey: ['generations'] });
+    },
+    onError: async (err) => {
+      await queryClient.invalidateQueries({ queryKey: ['generations'] });
+      setFeedbackError({
+        title: 'Retry Failed',
+        message: err instanceof Error ? err.message : 'Unable to retry generation.',
+        tone: 'warning',
+      });
+    },
+  });
+
   const favoriteMutation = useMutation({
     mutationFn: avinnaApi.toggleFavorite,
     onSuccess: async (res, id) => {
-      setFeedbackError(null);
-      if (activeGeneration?.id === id) {
-        setActiveGeneration({ ...activeGeneration, isFavorite: res.isFavorite });
-      }
+      if (activeGeneration?.id === id) setActiveGeneration({ ...activeGeneration, isFavorite: res.isFavorite });
       await queryClient.invalidateQueries({ queryKey: ['generations'] });
-    },
-    onError: (err) => {
-      setFeedbackError({
-        title: 'Favorite Update Failed',
-        message: err instanceof Error ? err.message : 'Unable to update favorite state.',
-        tone: 'error',
-      });
     },
   });
 
@@ -237,17 +256,9 @@ export function ImageStudioView({
     mutationFn: ({ id, targetProjectId }: { id: string; targetProjectId: string | null }) =>
       avinnaApi.assignGenerationProject(id, targetProjectId),
     onSuccess: async (res) => {
-      setFeedbackError(null);
       setActiveGeneration(res.generation);
       await queryClient.invalidateQueries({ queryKey: ['generations'] });
       await queryClient.invalidateQueries({ queryKey: ['projects'] });
-    },
-    onError: (err) => {
-      setFeedbackError({
-        title: 'Project Assignment Failed',
-        message: err instanceof Error ? err.message : 'Unable to assign asset to project.',
-        tone: 'error',
-      });
     },
   });
 
@@ -255,28 +266,34 @@ export function ImageStudioView({
     mutationFn: avinnaApi.deleteGeneration,
     onSuccess: async (_res, id) => {
       setPendingDelete(null);
-      setFeedbackError(null);
       if (activeGeneration?.id === id) setActiveGeneration(null);
       await queryClient.invalidateQueries({ queryKey: ['generations'] });
       await queryClient.invalidateQueries({ queryKey: ['projects'] });
     },
-    onError: (err) => {
-      setPendingDelete(null);
-      setFeedbackError({
-        title: 'Delete Failed',
-        message: err instanceof Error ? err.message : 'Unable to delete generation.',
-        tone: 'error',
-      });
+  });
+
+  const bulkDeleteMutation = useMutation({
+    mutationFn: (ids: string[]) => avinnaApi.bulkDeleteGenerations(ids),
+    onSuccess: async () => {
+      setSelectedIds(new Set());
+      setBulkMode(false);
+      await queryClient.invalidateQueries({ queryKey: ['generations'] });
+      await queryClient.invalidateQueries({ queryKey: ['projects'] });
     },
   });
 
   const handleReferenceUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     try {
       const dataUrl = await readFileAsDataUrl(file);
-      setReferenceDataUrl(dataUrl);
-      setReferenceAnalysis(null);
+      if (!referenceDataUrl) {
+        setReferenceDataUrl(dataUrl);
+        setReferenceAnalysis(null);
+      } else if (extraReferences.length < 4) {
+        setExtraReferences((prev) => [...prev, dataUrl]);
+      }
       setFeedbackError(null);
     } catch (err) {
       setFeedbackError({
@@ -293,42 +310,37 @@ export function ImageStudioView({
   const displayedGeneration = activeGeneration ?? history[0] ?? null;
   const displayedAsset = displayedGeneration?.assets[0] ?? null;
 
+  const toggleBulkSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleBulkDownload = () => {
+    for (const item of history) {
+      if (!selectedIds.has(item.id) || !item.assets[0]) continue;
+      const a = document.createElement('a');
+      a.href = item.assets[0].publicUrl;
+      a.download = `avinna_${item.id}.png`;
+      a.click();
+    }
+  };
+
   return (
     <div className="space-y-6">
       {!providersQuery.isLoading && !providersQuery.isError && !anyImageProviderReady ? (
         <InlineBanner
           tone="warning"
-          title="Image Provider Secrets Not Configured"
-          message="Cloudflare Workers AI (CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN) or Hugging Face (HUGGINGFACE_API_TOKEN) must be configured in server Secrets to render images. Gemini Prompt Enhancement is ready to use now."
-        />
-      ) : null}
-
-      {modelsQuery.isError || providersQuery.isError ? (
-        <InlineBanner
-          tone="error"
-          title="AI Registry Connection Issue"
-          message="Could not load registered image models or provider readiness."
-          action={
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                void modelsQuery.refetch();
-                void providersQuery.refetch();
-              }}
-            >
-              Retry
-            </Button>
-          }
+          title="Image Provider Unconfigured"
+          message="No live image inference provider credentials are configured yet. Jobs are queued and persisted with clear unconfigured status without generating fake output."
         />
       ) : null}
 
       {feedbackError ? (
-        <InlineBanner
-          tone={feedbackError.tone}
-          title={feedbackError.title}
-          message={feedbackError.message}
-        />
+        <InlineBanner tone={feedbackError.tone} title={feedbackError.title} message={feedbackError.message} />
       ) : null}
 
       <div className="grid xl:grid-cols-12 gap-6 items-start">
@@ -347,7 +359,7 @@ export function ImageStudioView({
                 onClick={() => enhanceMutation.mutate()}
               >
                 <Sparkles className="w-3.5 h-3.5 text-[#C4B5FD]" />
-                {enhanceMutation.isPending ? 'Enhancing...' : 'Enhance with Gemini'}
+                {enhanceMutation.isPending ? 'Enhancing...' : 'Enhance Prompt'}
               </Button>
             </div>
             <Textarea
@@ -363,7 +375,7 @@ export function ImageStudioView({
             <div className="space-y-2 pt-1 border-t border-white/[0.07]">
               <div className="flex items-center justify-between gap-2">
                 <label htmlFor="studio-enhanced-prompt" className="text-xs font-medium text-[#C4B5FD]">
-                  Gemini Enhanced Prompt
+                  Enhanced Prompt
                 </label>
                 <button
                   type="button"
@@ -382,9 +394,7 @@ export function ImageStudioView({
                 value={enhancedPrompt}
                 onChange={(e) => setEnhancedPrompt(e.target.value)}
               />
-              {creativeNotes ? (
-                <p className="text-xs text-[#8E8EA4] leading-relaxed">{creativeNotes}</p>
-              ) : null}
+              {creativeNotes ? <p className="text-xs text-[#8E8EA4] leading-relaxed">{creativeNotes}</p> : null}
             </div>
           ) : null}
 
@@ -405,63 +415,152 @@ export function ImageStudioView({
             />
           </div>
 
-          {/* Reference Image Upload */}
-          <div className="space-y-2">
+          {/* Character Lock & Creative Libraries */}
+          <div className="space-y-3 p-3.5 rounded-lg bg-[#101016] border border-white/[0.08]">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-[#C4C4D4]">
-                Reference Image (Optional)
+              <span className="text-xs font-medium text-[#C4B5FD]">
+                Character Lock & Creative Libraries
               </span>
-              {referenceDataUrl ? (
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => analyzeRefMutation.mutate(referenceDataUrl)}
-                    disabled={analyzeRefMutation.isPending}
-                    className="text-xs text-[#C4B5FD] hover:text-white cursor-pointer disabled:opacity-45"
-                  >
-                    {analyzeRefMutation.isPending ? 'Analyzing...' : 'Describe with Gemini'}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Remove reference image"
-                    onClick={() => {
-                      setReferenceDataUrl(null);
-                      setReferenceAnalysis(null);
-                    }}
-                    className="p-1 text-[#84849A] hover:text-white cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+              {characterId ? (
+                <button
+                  type="button"
+                  onClick={() => setCharacterLock((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                    characterLock
+                      ? 'bg-[#8B5CF6]/20 text-[#DDD6FE] border border-[#A78BFA]/40'
+                      : 'bg-white/[0.05] text-[#9E9EB2] border border-white/10'
+                  }`}
+                >
+                  {characterLock ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                  {characterLock ? 'DNA Locked' : 'DNA Unlocked'}
+                </button>
               ) : null}
             </div>
 
-            {referenceDataUrl ? (
-              <div className="flex items-center gap-3 p-2.5 rounded-lg bg-[#101016] border border-white/10">
-                <img
-                  src={referenceDataUrl}
-                  alt="Uploaded reference preview"
-                  className="w-14 h-14 rounded object-cover shrink-0"
-                />
-                <div className="min-w-0 text-xs text-[#9E9EB2]">
-                  <div className="text-white font-medium">Reference image attached</div>
-                  <p className="truncate">
-                    {referenceAnalysis || 'Sent for supported image-to-image adapters.'}
-                  </p>
-                </div>
+            <div className="grid sm:grid-cols-2 gap-2.5">
+              <Select
+                aria-label="Character"
+                value={characterId}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  setCharacterId(id);
+                  const found = (charactersQuery.data?.characters ?? []).find((c) => c.id === id);
+                  if (found?.dna) {
+                    if (found.dna.defaultOutfitId && !outfitId) setOutfitId(found.dna.defaultOutfitId);
+                    if (found.dna.defaultLocationId && !locationId) setLocationId(found.dna.defaultLocationId);
+                    if (found.dna.defaultPoseId && !poseId) setPoseId(found.dna.defaultPoseId);
+                  }
+                }}
+              >
+                <option value="">No Character</option>
+                {(charactersQuery.data?.characters ?? []).map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </Select>
+
+              <Select aria-label="Outfit" value={outfitId} onChange={(e) => setOutfitId(e.target.value)}>
+                <option value="">No Outfit Preset</option>
+                {(outfitsQuery.data?.outfits ?? []).map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.name}
+                  </option>
+                ))}
+              </Select>
+
+              <Select aria-label="Location" value={locationId} onChange={(e) => setLocationId(e.target.value)}>
+                <option value="">No Location Preset</option>
+                {(locationsQuery.data?.locations ?? []).map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.name}
+                  </option>
+                ))}
+              </Select>
+
+              <Select aria-label="Pose" value={poseId} onChange={(e) => setPoseId(e.target.value)}>
+                <option value="">No Pose Preset</option>
+                {(posesQuery.data?.poses ?? []).map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
+
+            {selectedCharacter && characterLock ? (
+              <div className="text-[11px] text-[#9E9EB2] leading-relaxed">
+                Locked to {selectedCharacter.name} ({selectedCharacter.archetype || 'Character DNA'}). Source DNA
+                remains immutable.
               </div>
-            ) : (
-              <label className="flex items-center justify-center gap-2 min-h-[64px] px-3 py-2 rounded-lg border border-dashed border-white/15 bg-[#101016] hover:border-[#A78BFA]/50 transition-colors cursor-pointer text-xs text-[#9898AC] text-center">
-                <Upload className="w-4 h-4 text-[#A78BFA] shrink-0" />
-                <span>Upload PNG, JPEG, or WEBP reference (max 8MB)</span>
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={handleReferenceUpload}
-                  className="hidden"
-                />
-              </label>
-            )}
+            ) : null}
+          </div>
+
+          {/* Multi Reference Upload */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[#C4C4D4]">
+                Reference Images ({(referenceDataUrl ? 1 : 0) + extraReferences.length}/5)
+              </span>
+              {referenceDataUrl ? (
+                <button
+                  type="button"
+                  onClick={() => analyzeRefMutation.mutate(referenceDataUrl)}
+                  disabled={analyzeRefMutation.isPending}
+                  className="text-xs text-[#C4B5FD] hover:text-white cursor-pointer disabled:opacity-45"
+                >
+                  {analyzeRefMutation.isPending ? 'Analyzing...' : 'Describe Primary'}
+                </button>
+              ) : null}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {referenceDataUrl ? (
+                <div className="relative w-14 h-14 rounded-lg overflow-hidden border border-[#A78BFA]/50">
+                  <img src={referenceDataUrl} alt="Primary ref" className="w-full h-full object-cover" />
+                  <button
+                    type="button"
+                    aria-label="Remove primary reference"
+                    onClick={() => {
+                      setReferenceDataUrl(extraReferences[0] ?? null);
+                      setExtraReferences((prev) => prev.slice(1));
+                      setReferenceAnalysis(null);
+                    }}
+                    className="absolute top-0.5 right-0.5 p-0.5 rounded bg-black/75 text-white cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ) : null}
+              {extraReferences.map((url, idx) => (
+                <div key={idx} className="relative w-14 h-14 rounded-lg overflow-hidden border border-white/15">
+                  <img src={url} alt={`Extra ref ${idx + 2}`} className="w-full h-full object-cover" />
+                  <button
+                    type="button"
+                    aria-label="Remove reference"
+                    onClick={() => setExtraReferences((prev) => prev.filter((_, i) => i !== idx))}
+                    className="absolute top-0.5 right-0.5 p-0.5 rounded bg-black/75 text-white cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+              {(!referenceDataUrl || extraReferences.length < 4) ? (
+                <label className="h-14 px-3 rounded-lg border border-dashed border-white/15 bg-[#101016] hover:border-[#A78BFA]/50 inline-flex items-center gap-2 cursor-pointer text-xs text-[#9898AC]">
+                  {referenceDataUrl ? <Plus className="w-3.5 h-3.5 text-[#A78BFA]" /> : <Upload className="w-3.5 h-3.5 text-[#A78BFA]" />}
+                  <span>{referenceDataUrl ? 'Add Ref' : 'Upload Reference'}</span>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={handleReferenceUpload}
+                    className="hidden"
+                  />
+                </label>
+              ) : null}
+            </div>
+            {referenceAnalysis ? (
+              <p className="text-[11px] text-[#9E9EB2] leading-relaxed">{referenceAnalysis}</p>
+            ) : null}
           </div>
 
           {/* Model & Routing Parameters */}
@@ -475,7 +574,7 @@ export function ImageStudioView({
                 value={selectedModelId}
                 onChange={(e) => setSelectedModelId(e.target.value)}
               >
-                <option value="auto">Auto Route (Available Free Provider)</option>
+                <option value="auto">Auto Route (Configured Provider)</option>
                 {imageModels.map((model) => (
                   <option key={model.id} value={model.id}>
                     {model.displayName} {model.isAvailable ? '— Ready' : '— Unconfigured'}
@@ -488,11 +587,7 @@ export function ImageStudioView({
               <label htmlFor="studio-aspect-select" className="block text-xs font-medium text-[#C4C4D4]">
                 Aspect Ratio
               </label>
-              <Select
-                id="studio-aspect-select"
-                value={aspectRatio}
-                onChange={(e) => setAspectRatio(e.target.value)}
-              >
+              <Select id="studio-aspect-select" value={aspectRatio} onChange={(e) => setAspectRatio(e.target.value)}>
                 {availableAspectRatios.map((ratio) => (
                   <option key={ratio} value={ratio}>
                     {ratio}
@@ -505,11 +600,7 @@ export function ImageStudioView({
               <label htmlFor="studio-res-select" className="block text-xs font-medium text-[#C4C4D4]">
                 Resolution
               </label>
-              <Select
-                id="studio-res-select"
-                value={resolution}
-                onChange={(e) => setResolution(e.target.value)}
-              >
+              <Select id="studio-res-select" value={resolution} onChange={(e) => setResolution(e.target.value)}>
                 {availableResolutions.map((resOpt) => (
                   <option key={resOpt} value={resOpt}>
                     {resOpt}
@@ -522,11 +613,7 @@ export function ImageStudioView({
               <label htmlFor="studio-project-select" className="block text-xs font-medium text-[#C4C4D4]">
                 Project
               </label>
-              <Select
-                id="studio-project-select"
-                value={projectId}
-                onChange={(e) => setProjectId(e.target.value)}
-              >
+              <Select id="studio-project-select" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
                 <option value="">Unassigned</option>
                 {(projectsQuery.data?.projects ?? []).map((p) => (
                   <option key={p.id} value={p.id}>
@@ -589,29 +676,16 @@ export function ImageStudioView({
                   >
                     <Heart
                       className={`w-4 h-4 ${
-                        displayedGeneration.isFavorite
-                          ? 'fill-[#A78BFA] text-[#A78BFA]'
-                          : 'text-[#9E9EB2]'
+                        displayedGeneration.isFavorite ? 'fill-[#A78BFA] text-[#A78BFA]' : 'text-[#9E9EB2]'
                       }`}
                     />
                   </Button>
                   <Button
                     variant="ghost"
                     size="sm"
-                    disabled={generateMutation.isPending}
-                    onClick={() => {
-                      setPrompt(displayedGeneration.prompt);
-                      setNegativePrompt(displayedGeneration.negativePrompt ?? '');
-                      setAspectRatio(displayedGeneration.aspectRatio);
-                      setResolution(displayedGeneration.resolution);
-                      generateMutation.mutate({
-                        prompt: displayedGeneration.prompt,
-                        negativePrompt: displayedGeneration.negativePrompt ?? '',
-                        aspectRatio: displayedGeneration.aspectRatio,
-                        resolution: displayedGeneration.resolution,
-                      });
-                    }}
-                    title="Regenerate"
+                    disabled={retryMutation.isPending}
+                    onClick={() => retryMutation.mutate(displayedGeneration.id)}
+                    title="Retry / Regenerate Variation"
                     aria-label="Regenerate prompt"
                   >
                     <RefreshCw className="w-4 h-4" />
@@ -644,9 +718,7 @@ export function ImageStudioView({
               {generateMutation.isPending ? (
                 <div className="w-full max-w-md space-y-3 text-center">
                   <Skeleton className="h-64 sm:h-72 w-full" />
-                  <p className="text-xs text-[#9898AC]">
-                    Submitting request and storing output asset...
-                  </p>
+                  <p className="text-xs text-[#9898AC]">Submitting request and recording job metadata...</p>
                 </div>
               ) : displayedAsset ? (
                 <img
@@ -656,21 +728,27 @@ export function ImageStudioView({
                   className="max-h-[480px] sm:max-h-[540px] w-auto rounded-lg object-contain"
                 />
               ) : displayedGeneration?.status === 'failed' ? (
-                <div className="max-w-md text-center space-y-2 p-4 sm:p-6">
+                <div className="max-w-md text-center space-y-3 p-4 sm:p-6">
                   <div className="text-sm font-medium text-[#FCA5A5]">
                     {displayedGeneration.errorCode || 'Generation Failed'}
                   </div>
-                  <p className="text-xs text-[#9E9EB2] leading-relaxed">
-                    {displayedGeneration.errorMessage}
-                  </p>
+                  <p className="text-xs text-[#9E9EB2] leading-relaxed">{displayedGeneration.errorMessage}</p>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={retryMutation.isPending}
+                    onClick={() => retryMutation.mutate(displayedGeneration.id)}
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Retry Job
+                  </Button>
                 </div>
               ) : (
                 <div className="max-w-sm text-center space-y-2 p-6 sm:p-8">
                   <ImageIcon className="w-8 h-8 text-[#6E6E82] mx-auto" />
                   <div className="text-sm font-medium text-white">Ready to Generate</div>
                   <p className="text-xs text-[#84849A] leading-relaxed">
-                    Enter a prompt, optionally enhance it with Gemini, and select an image model to
-                    begin.
+                    Configure a prompt, optional Character Lock, library presets, and references to run.
                   </p>
                 </div>
               )}
@@ -709,11 +787,46 @@ export function ImageStudioView({
             ) : null}
           </Surface>
 
-          {/* Generation History Strip */}
+          {/* Generation History Strip + Bulk Actions */}
           <div className="space-y-3">
-            <h3 className="font-display text-base font-semibold text-white">
-              Recent Studio History
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-display text-base font-semibold text-white">
+                Studio History & Job Queue ({history.length})
+              </h3>
+              {history.length > 0 ? (
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant={bulkMode ? 'primary' : 'ghost'}
+                    size="sm"
+                    onClick={() => {
+                      setBulkMode((v) => !v);
+                      setSelectedIds(new Set());
+                    }}
+                  >
+                    <CheckSquare className="w-3.5 h-3.5" />
+                    {bulkMode ? 'Cancel Bulk' : 'Bulk Select'}
+                  </Button>
+                  {bulkMode && selectedIds.size > 0 ? (
+                    <>
+                      <Button variant="secondary" size="sm" onClick={handleBulkDownload}>
+                        <Download className="w-3.5 h-3.5" />
+                        Download ({selectedIds.size})
+                      </Button>
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        disabled={bulkDeleteMutation.isPending}
+                        onClick={() => bulkDeleteMutation.mutate(Array.from(selectedIds))}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Delete ({selectedIds.size})
+                      </Button>
+                    </>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+
             {historyQuery.isLoading ? (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <Skeleton className="aspect-square" />
@@ -721,40 +834,31 @@ export function ImageStudioView({
                 <Skeleton className="aspect-square" />
                 <Skeleton className="aspect-square" />
               </div>
-            ) : historyQuery.isError ? (
-              <InlineBanner
-                tone="error"
-                title="Unable to load generation history"
-                message="Could not retrieve recent studio history."
-                action={
-                  <Button variant="secondary" size="sm" onClick={() => void historyQuery.refetch()}>
-                    Retry
-                  </Button>
-                }
-              />
             ) : history.length === 0 ? (
               <EmptyState
                 icon={<ImageIcon className="w-5 h-5" />}
                 title="Generation history is empty"
-                description="Completed and failed image requests will appear here with full metadata."
+                description="Submitted image generation jobs will appear here with status, model info, and retry controls."
               />
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                {history.slice(0, 8).map((item) => {
+                {history.slice(0, 12).map((item) => {
                   const thumb = item.assets[0];
-                  const isSelected = displayedGeneration?.id === item.id;
+                  const isSelected = bulkMode
+                    ? selectedIds.has(item.id)
+                    : displayedGeneration?.id === item.id;
                   return (
                     <button
                       key={item.id}
                       type="button"
-                      onClick={() => setActiveGeneration(item)}
+                      onClick={() =>
+                        bulkMode ? toggleBulkSelect(item.id) : setActiveGeneration(item)
+                      }
                       className={`group text-left rounded-lg overflow-hidden border transition-colors cursor-pointer bg-[#14141C] ${
-                        isSelected
-                          ? 'border-[#A78BFA]'
-                          : 'border-white/[0.08] hover:border-white/25'
+                        isSelected ? 'border-[#A78BFA]' : 'border-white/[0.08] hover:border-white/25'
                       }`}
                     >
-                      <div className="aspect-square bg-[#0E0E14] overflow-hidden">
+                      <div className="aspect-square bg-[#0E0E14] overflow-hidden relative">
                         {thumb ? (
                           <img
                             src={thumb.publicUrl}
@@ -763,14 +867,17 @@ export function ImageStudioView({
                             className="w-full h-full object-cover"
                           />
                         ) : (
-                          <div className="w-full h-full flex items-center justify-center p-2 text-[11px] text-[#7A7A90] text-center">
-                            {item.status}
+                          <div className="w-full h-full flex flex-col items-center justify-center p-2 text-[11px] text-[#7A7A90] text-center gap-1">
+                            <span>{item.status}</span>
+                            {item.errorCode ? (
+                              <span className="text-[10px] text-[#FCA5A5] truncate max-w-full">
+                                {item.errorCode}
+                              </span>
+                            ) : null}
                           </div>
                         )}
                       </div>
-                      <div className="p-2 text-[11px] text-[#9898AC] truncate">
-                        {item.prompt}
-                      </div>
+                      <div className="p-2 text-[11px] text-[#9898AC] truncate">{item.prompt}</div>
                     </button>
                   );
                 })}
@@ -788,12 +895,9 @@ export function ImageStudioView({
         isPending={deleteMutation.isPending}
         onCancel={() => setPendingDelete(null)}
         onConfirm={() => {
-          if (pendingDelete && !deleteMutation.isPending) {
-            deleteMutation.mutate(pendingDelete.id);
-          }
+          if (pendingDelete && !deleteMutation.isPending) deleteMutation.mutate(pendingDelete.id);
         }}
       />
     </div>
   );
 }
-

@@ -79,14 +79,14 @@ async function callAvinnaApi<T>(
 function createAvinnaMcpServer(bearerToken: string): McpServer {
   const server = new McpServer({
     name: 'avinna-mcp',
-    version: '1.0.0',
+    version: '1.1.0',
   });
 
   server.registerTool(
     'avinna_status',
     {
       title: 'AVINNA Platform Status',
-      description: 'Verify authenticated connectivity to AVINNA and inspect storage, auth, and provider readiness.',
+      description: 'Verify authenticated connectivity to AVINNA and inspect storage, auth, FFmpeg, and provider readiness.',
       inputSchema: {},
     },
     async () => {
@@ -166,6 +166,35 @@ function createAvinnaMcpServer(bearerToken: string): McpServer {
   );
 
   server.registerTool(
+    'update_project',
+    {
+      title: 'Update Project',
+      description: 'Update an existing creative project metadata, tags, notes, or archive status.',
+      inputSchema: {
+        projectId: z.string().uuid().describe('Project UUID'),
+        name: z.string().min(1).max(140).optional().describe('Updated project name'),
+        description: z.string().max(1000).optional().describe('Updated project description'),
+        status: z.enum(['active', 'archived']).optional().describe('Project status'),
+        notes: z.string().max(4000).optional().describe('Project production notes'),
+      },
+    },
+    async ({ projectId, ...patch }) => {
+      try {
+        const data = await callAvinnaApi(bearerToken, `/api/projects/${encodeURIComponent(projectId)}`, {
+          method: 'PATCH',
+          body: patch,
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: error instanceof Error ? error.message : 'Failed to update project.' }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
     'list_generations',
     {
       title: 'List Generations',
@@ -195,17 +224,41 @@ function createAvinnaMcpServer(bearerToken: string): McpServer {
   );
 
   server.registerTool(
+    'get_asset_details',
+    {
+      title: 'Get Asset Details',
+      description: 'Retrieve full metadata, prompt, Character Lock snapshot, and asset references for a generation.',
+      inputSchema: {
+        generationId: z.string().uuid().describe('Generation UUID'),
+      },
+    },
+    async ({ generationId }) => {
+      try {
+        const data = await callAvinnaApi(bearerToken, `/api/generations/${encodeURIComponent(generationId)}`);
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: error instanceof Error ? error.message : 'Failed to get asset details.' }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
     'generate_image',
     {
       title: 'Generate Image',
-      description: 'Submit an image generation request through the Avinna AI Router using free-tier providers.',
+      description: 'Submit an image generation request through the Avinna AI Router with optional Character Lock & libraries.',
       inputSchema: {
         prompt: z.string().min(2).max(3500).describe('Visual generation prompt'),
         negativePrompt: z.string().max(1500).optional().describe('Optional negative prompt exclusions'),
         aspectRatio: z.enum(['1:1', '16:9', '9:16', '4:3', '3:4']).optional().describe('Output aspect ratio'),
         resolution: z.string().max(24).optional().describe('Resolution such as 1024x1024 or 1280x720'),
         modelId: z.string().max(120).optional().describe('Optional registered model ID from get_available_models'),
-        projectId: z.string().uuid().optional().describe('Optional project UUID to associate the generation with'),
+        projectId: z.string().uuid().optional().describe('Optional project UUID'),
+        characterId: z.string().uuid().optional().describe('Optional Character ID for Character DNA Lock'),
+        characterLock: z.boolean().optional().describe('Apply immutable Character DNA Lock'),
       },
     },
     async (args) => {
@@ -317,7 +370,7 @@ function createAvinnaMcpServer(bearerToken: string): McpServer {
     'list_characters',
     {
       title: 'List Characters',
-      description: 'List character foundations and reference assets owned by the authenticated user.',
+      description: 'List character foundations, DNA profiles, and reference assets owned by the authenticated user.',
       inputSchema: {},
     },
     async () => {
@@ -328,6 +381,148 @@ function createAvinnaMcpServer(bearerToken: string): McpServer {
         return {
           isError: true,
           content: [{ type: 'text', text: error instanceof Error ? error.message : 'Failed to list characters.' }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    'get_character_details',
+    {
+      title: 'Get Character Details',
+      description: 'Retrieve structured Character DNA, history, and categorized reference images for a character UUID.',
+      inputSchema: {
+        characterId: z.string().uuid().describe('Character UUID'),
+      },
+    },
+    async ({ characterId }) => {
+      try {
+        const data = await callAvinnaApi(bearerToken, `/api/characters/${encodeURIComponent(characterId)}`);
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: error instanceof Error ? error.message : 'Failed to get character.' }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    'list_outfits',
+    {
+      title: 'List Outfits',
+      description: 'List wardrobe items from the AVINNA Outfit Library.',
+      inputSchema: {},
+    },
+    async () => {
+      try {
+        const data = await callAvinnaApi(bearerToken, '/api/outfits');
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: error instanceof Error ? error.message : 'Failed to list outfits.' }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    'list_locations',
+    {
+      title: 'List Locations',
+      description: 'List environments and lighting sets from the AVINNA Location Library.',
+      inputSchema: {},
+    },
+    async () => {
+      try {
+        const data = await callAvinnaApi(bearerToken, '/api/locations');
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: error instanceof Error ? error.message : 'Failed to list locations.' }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    'list_poses',
+    {
+      title: 'List Poses',
+      description: 'List poses and camera framing presets from the AVINNA Pose Library.',
+      inputSchema: {},
+    },
+    async () => {
+      try {
+        const data = await callAvinnaApi(bearerToken, '/api/poses');
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: error instanceof Error ? error.message : 'Failed to list poses.' }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    'list_video_jobs',
+    {
+      title: 'List Video Jobs',
+      description: 'List Video Studio generation jobs and readiness state.',
+      inputSchema: {},
+    },
+    async () => {
+      try {
+        const data = await callAvinnaApi(bearerToken, '/api/video/jobs');
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: error instanceof Error ? error.message : 'Failed to list video jobs.' }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    'list_ad_campaigns',
+    {
+      title: 'List Ad Campaigns',
+      description: 'List Advertising Studio campaigns and brief plans.',
+      inputSchema: {},
+    },
+    async () => {
+      try {
+        const data = await callAvinnaApi(bearerToken, '/api/advertising/campaigns');
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: error instanceof Error ? error.message : 'Failed to list campaigns.' }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    'list_film_projects',
+    {
+      title: 'List Short Film Projects',
+      description: 'List Short Film Studio scripts, scenes, shots, and assembly states.',
+      inputSchema: {},
+    },
+    async () => {
+      try {
+        const data = await callAvinnaApi(bearerToken, '/api/films');
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: error instanceof Error ? error.message : 'Failed to list films.' }],
         };
       }
     },
@@ -443,4 +638,3 @@ app.use((err: unknown, _req: Request, res: Response, next: express.NextFunction)
 app.listen(MCP_PORT, '0.0.0.0', () => {
   console.log(`AVINNA MCP server listening on http://0.0.0.0:${MCP_PORT}/mcp -> ${AVINNA_API_URL}`);
 });
-

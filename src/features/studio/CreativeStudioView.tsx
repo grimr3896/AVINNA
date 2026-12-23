@@ -1,6 +1,20 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, FolderKanban, ImageIcon, Network, RefreshCw, Users } from 'lucide-react';
+import {
+  ArrowRight,
+  Camera,
+  Clapperboard,
+  Film,
+  FolderKanban,
+  ImageIcon,
+  MapPin,
+  Megaphone,
+  Network,
+  RefreshCw,
+  Scissors,
+  Shirt,
+  Users,
+} from 'lucide-react';
 import type { AvinnaRoute } from '../../components/layout/StudioShell.tsx';
 import {
   Button,
@@ -86,12 +100,11 @@ export function CreativeStudioView({
           <div className="space-y-3">
             <div className="text-xs font-medium text-[#A78BFA]">Creative Studio</div>
             <h2 className="font-display text-2xl sm:text-3xl font-semibold text-white leading-tight max-w-xl">
-              Orchestrate images, characters, projects, and MCP workflows in one workspace.
+              Orchestrate images, video, characters, campaigns, and MCP workflows in one workspace.
             </h2>
             <p className="text-sm text-[#9E9EB2] leading-relaxed max-w-xl">
-              AVINNA routes generation requests across configured free-tier AI providers, pairs
-              them with Gemini prompt intelligence, and keeps every asset organized under your
-              projects.
+              AVINNA pairs Character DNA consistency locks, Outfit/Location/Pose libraries,
+              FFmpeg clip editing, commercial planning, and modular provider routing under unified projects.
             </p>
           </div>
 
@@ -100,12 +113,13 @@ export function CreativeStudioView({
               <ImageIcon className="w-4 h-4" />
               Open Image Studio
             </Button>
-            <Button variant="secondary" onClick={() => onNavigate('/projects')}>
-              <FolderKanban className="w-4 h-4" />
-              Manage Projects
+            <Button variant="secondary" onClick={() => onNavigate('/tools/characters')}>
+              <Users className="w-4 h-4" />
+              Character Studio
             </Button>
-            <Button variant="ghost" onClick={() => onNavigate('/system/integrations')}>
-              Provider Readiness
+            <Button variant="ghost" onClick={() => onNavigate('/tools/clipper')}>
+              <Scissors className="w-4 h-4" />
+              AI Clipper
               <ArrowRight className="w-4 h-4" />
             </Button>
           </div>
@@ -149,15 +163,15 @@ export function CreativeStudioView({
             route: '/library' as AvinnaRoute,
           },
           {
-            label: 'Favorites',
-            value: generationsQuery.isLoading ? '—' : favoritesCount,
-            detail: 'Saved picks',
-            route: '/favorites' as AvinnaRoute,
+            label: 'Characters',
+            value: charactersQuery.isLoading ? '—' : characters.length,
+            detail: `${favoritesCount} favorites saved`,
+            route: '/tools/characters' as AvinnaRoute,
           },
           {
             label: 'Ready Providers',
             value: healthQuery.isLoading ? '—' : readyProviders.length,
-            detail: charactersQuery.isLoading ? 'Loading...' : `${characters.length} characters`,
+            detail: healthQuery.data?.ffmpegAvailable ? 'FFmpeg ready' : 'Local pipeline active',
             route: '/system/integrations' as AvinnaRoute,
           },
         ].map((stat) => (
@@ -176,9 +190,9 @@ export function CreativeStudioView({
         ))}
       </div>
 
-      {/* Recent Generations + Projects Split */}
+      {/* Recent Generations + Studio Modules Split */}
       <div className="grid lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-8 space-y-4">
+        <div className="lg:col-span-7 space-y-4">
           <div className="flex items-center justify-between gap-4">
             <h3 className="font-display text-lg font-semibold text-white">Recent Generations</h3>
             <Button variant="ghost" size="sm" onClick={() => onNavigate('/library')}>
@@ -207,7 +221,7 @@ export function CreativeStudioView({
             <EmptyState
               icon={<ImageIcon className="w-5 h-5" />}
               title="No generations yet"
-              description="Open Image Studio to enhance a prompt with Gemini and generate your first visual asset."
+              description="Open Image Studio to create visuals using Character DNA, Outfits, Locations, and Poses."
               action={
                 <Button variant="primary" size="sm" onClick={() => onNavigate('/tools/image')}>
                   Launch Image Studio
@@ -231,12 +245,22 @@ export function CreativeStudioView({
                   >
                     <div className="aspect-[4/3] w-full bg-[#0F0F15] border-b border-white/[0.06] overflow-hidden">
                       {primaryAsset ? (
-                        <img
-                          src={primaryAsset.publicUrl}
-                          alt={gen.prompt}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
+                        primaryAsset.mimeType.startsWith('video/') ? (
+                          <video
+                            src={primaryAsset.publicUrl}
+                            muted
+                            playsInline
+                            preload="metadata"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <img
+                            src={primaryAsset.publicUrl}
+                            alt={gen.prompt}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        )
                       ) : (
                         <div className="w-full h-full flex items-center justify-center p-4 text-xs text-[#7A7A90] text-center">
                           {gen.status === 'failed'
@@ -260,11 +284,33 @@ export function CreativeStudioView({
               })}
             </div>
           )}
+
+          {/* Creative Libraries Shortcut Row */}
+          <div className="grid sm:grid-cols-3 gap-3">
+            {[
+              { label: 'Outfit Library', route: '/libraries/outfits' as AvinnaRoute, icon: Shirt },
+              { label: 'Location Library', route: '/libraries/locations' as AvinnaRoute, icon: MapPin },
+              { label: 'Pose Library', route: '/libraries/poses' as AvinnaRoute, icon: Camera },
+            ].map((lib) => {
+              const Icon = lib.icon;
+              return (
+                <button
+                  key={lib.route}
+                  type="button"
+                  onClick={() => onNavigate(lib.route)}
+                  className="rounded-xl bg-[#14141C] border border-white/[0.08] p-4 hover:border-[#A78BFA]/40 transition-colors flex items-center gap-3 text-left cursor-pointer"
+                >
+                  <Icon className="w-4 h-4 text-[#A78BFA] shrink-0" />
+                  <span className="text-xs font-medium text-white truncate">{lib.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        <div className="lg:col-span-4 space-y-4">
+        <div className="lg:col-span-5 space-y-4">
           <div className="flex items-center justify-between gap-4">
-            <h3 className="font-display text-lg font-semibold text-white">Studio Modules</h3>
+            <h3 className="font-display text-lg font-semibold text-white">Production Studios</h3>
             <Button variant="ghost" size="sm" onClick={() => onNavigate('/system/mcp')}>
               MCP Setup
             </Button>
@@ -275,28 +321,49 @@ export function CreativeStudioView({
               {
                 name: 'Image Studio',
                 status: 'Active',
-                note: 'Cloudflare Workers AI · Hugging Face · Gemini',
+                note: 'Multi-reference & Character Lock generation console',
                 route: '/tools/image' as AvinnaRoute,
                 icon: ImageIcon,
               },
               {
-                name: 'Projects & Library',
+                name: 'Video Studio',
                 status: 'Active',
-                note: 'Persistent organization & asset storage',
-                route: '/projects' as AvinnaRoute,
-                icon: FolderKanban,
+                note: 'Text-to-video, image-to-video & scene sequencer',
+                route: '/tools/video' as AvinnaRoute,
+                icon: Film,
               },
               {
                 name: 'Character Studio',
-                status: 'Foundation',
-                note: 'Profiles, Gemini concepts & reference uploads',
+                status: 'Active',
+                note: 'Structured DNA profiles, categorized refs & portraits',
                 route: '/tools/characters' as AvinnaRoute,
                 icon: Users,
               },
               {
+                name: 'AI Clipper',
+                status: 'FFmpeg Ready',
+                note: 'Real video trim, aspect crop & SRT subtitle burn-in',
+                route: '/tools/clipper' as AvinnaRoute,
+                icon: Scissors,
+              },
+              {
+                name: 'Advertising Studio',
+                status: 'Active',
+                note: 'Product libraries, commercial campaigns & JSON export',
+                route: '/tools/advertising' as AvinnaRoute,
+                icon: Megaphone,
+              },
+              {
+                name: 'Short Film Studio',
+                status: 'Active',
+                note: 'Scripts, ordered scenes, shotlists & film assembly',
+                route: '/tools/short-film' as AvinnaRoute,
+                icon: Clapperboard,
+              },
+              {
                 name: 'AVINNA MCP Server',
                 status: 'Active',
-                note: 'Streamable HTTP for Claude & ChatGPT',
+                note: '19 Streamable HTTP tools for Claude & ChatGPT',
                 route: '/system/mcp' as AvinnaRoute,
                 icon: Network,
               },
@@ -307,7 +374,7 @@ export function CreativeStudioView({
                   key={mod.name}
                   type="button"
                   onClick={() => onNavigate(mod.route)}
-                  className="w-full text-left p-4 hover:bg-white/[0.03] transition-colors flex items-start gap-3 cursor-pointer"
+                  className="w-full text-left p-3.5 hover:bg-white/[0.03] transition-colors flex items-start gap-3 cursor-pointer"
                 >
                   <Icon className="w-4 h-4 text-[#A78BFA] mt-0.5 shrink-0" />
                   <div className="min-w-0 flex-1 space-y-0.5">
@@ -356,4 +423,3 @@ export function CreativeStudioView({
     </div>
   );
 }
-

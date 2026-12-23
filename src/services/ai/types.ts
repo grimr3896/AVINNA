@@ -52,6 +52,7 @@ export interface NormalizedImageRequest {
   seed?: number;
   referenceImageBuffer?: Buffer;
   referenceImageMimeType?: string;
+  extraReferenceBuffers?: Array<{ buffer: Buffer; mimeType: string }>;
   model: AIModelDefinition;
 }
 
@@ -70,4 +71,34 @@ export interface ImageProviderAdapter {
   readonly id: ProviderSlug;
   isConfigured(): boolean;
   generateImage(request: NormalizedImageRequest): Promise<NormalizedImageResult>;
+}
+
+export interface NormalizedVideoRequest {
+  mode: 'text_to_video' | 'image_to_video';
+  prompt: string;
+  negativePrompt?: string;
+  sceneDescription: string;
+  shotDescription: string;
+  cameraMovement: string;
+  durationSeconds: number;
+  aspectRatio: string;
+  referenceImageBuffer?: Buffer;
+  referenceImageMimeType?: string;
+  characterLockSnapshot?: Record<string, unknown> | null;
+  model: AIModelDefinition;
+}
+
+export interface NormalizedVideoResult {
+  buffer: Buffer;
+  mimeType: string;
+  durationSeconds: number;
+  providerId: ProviderSlug;
+  modelId: string;
+  rawMetadata?: Record<string, unknown>;
+}
+
+export interface VideoProviderAdapter {
+  readonly id: ProviderSlug;
+  isConfigured(): boolean;
+  generateVideo(request: NormalizedVideoRequest): Promise<NormalizedVideoResult>;
 }

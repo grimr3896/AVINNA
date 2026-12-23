@@ -10,19 +10,17 @@ import { getRouteMeta, StudioShell, type AvinnaRoute } from './components/layout
 import { ErrorBoundary } from './components/ui/ErrorBoundary.tsx';
 import { Button, EmptyState } from './components/ui/primitives.tsx';
 import { AuthProvider, useAuth } from './context/AuthContext.tsx';
+import { AdvertisingStudioView } from './features/advertising/AdvertisingStudioView.tsx';
 import { CharacterStudioView } from './features/characters/CharacterStudioView.tsx';
+import { AIClipperView } from './features/clipper/AIClipperView.tsx';
 import {
   ImageStudioView,
   type ImageStudioSeedPrompt,
 } from './features/image-studio/ImageStudioView.tsx';
+import { CreativeLibrariesView } from './features/libraries/CreativeLibrariesView.tsx';
 import { GenerationLibraryView } from './features/library/GenerationLibraryView.tsx';
-import {
-  AdvertisingStudioView,
-  AIClipperView,
-  ShortFilmStudioView,
-  VideoStudioView,
-} from './features/planned-studios/PlannedStudioViews.tsx';
 import { ProjectsView } from './features/projects/ProjectsView.tsx';
+import { ShortFilmStudioView } from './features/short-film/ShortFilmStudioView.tsx';
 import { CreativeStudioView } from './features/studio/CreativeStudioView.tsx';
 import {
   AIModelsView,
@@ -30,6 +28,7 @@ import {
   MCPConnectionsView,
   SettingsView,
 } from './features/system/SystemViews.tsx';
+import { VideoStudioView, type VideoStudioSeed } from './features/video-studio/VideoStudioView.tsx';
 
 const VALID_ROUTES = new Set<AvinnaRoute>([
   '/studio',
@@ -42,6 +41,9 @@ const VALID_ROUTES = new Set<AvinnaRoute>([
   '/tools/clipper',
   '/tools/advertising',
   '/tools/short-film',
+  '/libraries/outfits',
+  '/libraries/locations',
+  '/libraries/poses',
   '/system/models',
   '/system/integrations',
   '/system/mcp',
@@ -90,6 +92,7 @@ function AvinnaWorkspace() {
   const [libraryProjectId, setLibraryProjectId] = useState<string>(initial.projectId);
   const [unknownPath, setUnknownPath] = useState<string>(initial.unknownPath);
   const [imageSeed, setImageSeed] = useState<ImageStudioSeedPrompt | null>(null);
+  const [videoSeed, setVideoSeed] = useState<VideoStudioSeed | null>(null);
 
   const navigate = useCallback((nextRoute: AvinnaRoute, opts?: { projectId?: string }) => {
     const keepsProject = nextRoute === '/library' || nextRoute === '/favorites';
@@ -160,6 +163,61 @@ function AvinnaWorkspace() {
     [navigate],
   );
 
+  const handleCharacterUseInStudio = useCallback(
+    (target: 'image' | 'video', characterId: string) => {
+      if (target === 'image') {
+        setImageSeed((prev) => ({
+          prompt: prev?.prompt ?? '',
+          negativePrompt: prev?.negativePrompt,
+          aspectRatio: prev?.aspectRatio,
+          modelId: prev?.modelId,
+          projectId: prev?.projectId,
+          outfitId: prev?.outfitId,
+          locationId: prev?.locationId,
+          poseId: prev?.poseId,
+          characterId,
+        }));
+        navigate('/tools/image');
+      } else {
+        setVideoSeed((prev) => ({
+          ...prev,
+          characterId,
+        }));
+        navigate('/tools/video');
+      }
+    },
+    [navigate],
+  );
+
+  const handleLibraryUseInStudio = useCallback(
+    (
+      target: 'image' | 'video',
+      selection: { outfitId?: string; locationId?: string; poseId?: string },
+    ) => {
+      if (target === 'image') {
+        setImageSeed((prev) => ({
+          prompt: prev?.prompt ?? '',
+          negativePrompt: prev?.negativePrompt,
+          aspectRatio: prev?.aspectRatio,
+          modelId: prev?.modelId,
+          projectId: prev?.projectId,
+          characterId: prev?.characterId,
+          outfitId: selection.outfitId ?? prev?.outfitId,
+          locationId: selection.locationId ?? prev?.locationId,
+          poseId: selection.poseId ?? prev?.poseId,
+        }));
+        navigate('/tools/image');
+      } else {
+        setVideoSeed((prev) => ({
+          ...prev,
+          ...selection,
+        }));
+        navigate('/tools/video');
+      }
+    },
+    [navigate],
+  );
+
   const renderRoute = () => {
     if (unknownPath) {
       return (
@@ -213,15 +271,39 @@ function AvinnaWorkspace() {
       case '/tools/image':
         return <ImageStudioView seedRequest={imageSeed} />;
       case '/tools/video':
-        return <VideoStudioView />;
+        return <VideoStudioView seedRequest={videoSeed} />;
       case '/tools/characters':
-        return <CharacterStudioView />;
+        return <CharacterStudioView onUseInStudio={handleCharacterUseInStudio} />;
       case '/tools/clipper':
         return <AIClipperView />;
       case '/tools/advertising':
         return <AdvertisingStudioView />;
       case '/tools/short-film':
         return <ShortFilmStudioView />;
+      case '/libraries/outfits':
+        return (
+          <CreativeLibrariesView
+            key="outfits"
+            kind="outfits"
+            onUseInStudio={handleLibraryUseInStudio}
+          />
+        );
+      case '/libraries/locations':
+        return (
+          <CreativeLibrariesView
+            key="locations"
+            kind="locations"
+            onUseInStudio={handleLibraryUseInStudio}
+          />
+        );
+      case '/libraries/poses':
+        return (
+          <CreativeLibrariesView
+            key="poses"
+            kind="poses"
+            onUseInStudio={handleLibraryUseInStudio}
+          />
+        );
       case '/system/models':
         return <AIModelsView />;
       case '/system/integrations':
@@ -246,6 +328,8 @@ function AvinnaWorkspace() {
       onNavigate={(nextRoute) => navigate(nextRoute)}
       userEmail={user.email}
       userName={user.displayName}
+      theme={user.preferences.theme}
+      compactDensity={user.preferences.compactDensity}
     >
       <ErrorBoundary
         key={`${route}:${unknownPath}`}
@@ -268,4 +352,3 @@ export default function App() {
     </ErrorBoundary>
   );
 }
-

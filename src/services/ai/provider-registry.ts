@@ -1,4 +1,4 @@
-import type { AIProviderStatus, ProviderSlug } from '../../shared/types.ts';
+import type { AIProviderConfigRecord, AIProviderStatus, ProviderSlug } from '../../shared/types.ts';
 import { REGISTERED_MODELS } from './model-registry.ts';
 import { quotaManager } from './quota-manager.ts';
 
@@ -25,7 +25,7 @@ const PROVIDERS: ProviderConfigDescriptor[] = [
     priority: 1,
     isConfigured: () =>
       Boolean(process.env.CLOUDFLARE_ACCOUNT_ID?.trim() && process.env.CLOUDFLARE_API_TOKEN?.trim()),
-    unconfiguredNote: 'Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN in server Secrets.',
+    unconfiguredNote: 'Unconfigured. Set server-side credentials in deployment secrets when enabling Workers AI.',
     readyNote: 'Configured for free-tier Workers AI image generation.',
   },
   {
@@ -36,7 +36,7 @@ const PROVIDERS: ProviderConfigDescriptor[] = [
     isFreeTier: true,
     priority: 2,
     isConfigured: () => Boolean(process.env.HUGGINGFACE_API_TOKEN?.trim()),
-    unconfiguredNote: 'Set HUGGINGFACE_API_TOKEN in server Secrets to enable fallback inference.',
+    unconfiguredNote: 'Unconfigured. Set server-side inference token in deployment secrets when enabling Hugging Face.',
     readyNote: 'Configured for free-tier Serverless Inference.',
   },
   {
@@ -47,25 +47,25 @@ const PROVIDERS: ProviderConfigDescriptor[] = [
     isFreeTier: true,
     priority: 1,
     isConfigured: () => Boolean(process.env.GEMINI_API_KEY?.trim()),
-    unconfiguredNote: 'Set GEMINI_API_KEY in server Secrets for prompt enhancement and creative intelligence.',
+    unconfiguredNote: 'Unconfigured. Set GEMINI_API_KEY in server secrets for prompt enhancement and creative intelligence.',
     readyNote: 'Active for prompt enhancement, image analysis, character concepts, and storyboards.',
   },
   {
     id: 'video_planned',
-    name: 'Open Video Adapter (Phase 2)',
+    name: 'Modular Video Provider Adapter',
     category: 'video',
     isEnabled: false,
     isFreeTier: true,
     priority: 99,
     planned: true,
     isConfigured: () => false,
-    unconfiguredNote: 'Planned modular adapter for open-source video generation and FFmpeg assembly.',
-    readyNote: 'Planned.',
+    unconfiguredNote: 'Unconfigured video adapter slot. Connect an external video generation provider to execute renders.',
+    readyNote: 'Ready.',
   },
 ];
 
-export function getProviderStatuses(): AIProviderStatus[] {
-  return PROVIDERS.map((provider) => {
+export function getProviderStatuses(customConfigs: AIProviderConfigRecord[] = []): AIProviderStatus[] {
+  const builtin = PROVIDERS.map((provider) => {
     const configured = provider.isConfigured();
     const quotaOk = quotaManager.isQuotaAvailable(provider.id);
     const resetAt = quotaManager.getResetIso(provider.id);
@@ -100,12 +100,36 @@ export function getProviderStatuses(): AIProviderStatus[] {
       statusNote,
       quotaResetAt: resetAt,
       modelsCount,
+      isCustom: false,
     };
   });
+
+  const builtinIds = new Set(builtin.map((b) => b.id));
+  const customStatuses: AIProviderStatus[] = customConfigs
+    .filter((c) => !builtinIds.has(c.id))
+    .map((cfg) => ({
+      id: cfg.id,
+      name: cfg.name,
+      category: cfg.category,
+      isEnabled: cfg.isEnabled,
+      isConfigured: false,
+      isFreeTier: cfg.isFreeTier,
+      priority: cfg.priority,
+      baseUrl: cfg.baseUrl,
+      status: cfg.isEnabled ? 'unconfigured' : 'disabled',
+      statusNote: cfg.isEnabled
+        ? 'Custom provider registered without server-side API credentials. Add adapter & server secret to activate.'
+        : 'Disabled in provider registry.',
+      quotaResetAt: null,
+      modelsCount: 0,
+      isCustom: true,
+    }));
+
+  return [...builtin, ...customStatuses];
 }
 
-export function getProviderAvailabilityMap(): Record<ProviderSlug, boolean> {
-  const statuses = getProviderStatuses();
+export function getProviderAvailabilityMap(customConfigs: AIProviderConfigRecord[] = []): Record<ProviderSlug, boolean> {
+  const statuses = getProviderStatuses(customConfigs);
   return statuses.reduce(
     (acc, item) => {
       acc[item.id] = item.status === 'ready';

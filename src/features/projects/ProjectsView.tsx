@@ -1,8 +1,20 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ChangeEvent } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Archive, FolderKanban, Pencil, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react';
+import {
+  Archive,
+  Copy,
+  Eye,
+  FolderKanban,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { z } from 'zod';
 import {
   Button,
@@ -16,13 +28,15 @@ import {
   Textarea,
 } from '../../components/ui/primitives.tsx';
 import { avinnaApi } from '../../lib/api-client.ts';
-import { formatShortDate } from '../../lib/utils.ts';
+import { formatShortDate, readFileAsDataUrl } from '../../lib/utils.ts';
 import type { Project, ProjectCategory } from '../../shared/types.ts';
 
 const projectSchema = z.object({
   name: z.string().trim().min(1, 'Project name is required.').max(140),
   description: z.string().trim().max(1000),
   category: z.enum(['general', 'image', 'character', 'video', 'advertising', 'short_film']),
+  tagsText: z.string().trim().max(300).optional(),
+  notes: z.string().trim().max(4000).optional(),
 });
 
 const editProjectSchema = projectSchema.extend({
@@ -41,6 +55,15 @@ const CATEGORY_LABELS: Record<ProjectCategory, string> = {
   short_film: 'Short Film',
 };
 
+function parseTags(raw?: string): string[] {
+  if (!raw) return [];
+  return raw
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .slice(0, 12);
+}
+
 export function ProjectsView({
   onOpenProjectLibrary,
 }: {
@@ -49,6 +72,7 @@ export function ProjectsView({
   const queryClient = useQueryClient();
   const [showCreate, setShowCreate] = useState(false);
   const [editingProject, setEditingProject] = useState<Project | null>(null);
+  const [detailProjectId, setDetailProjectId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Project | null>(null);
   const [filterCategory, setFilterCategory] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'archived'>('all');
@@ -58,6 +82,12 @@ export function ProjectsView({
   const projectsQuery = useQuery({
     queryKey: ['projects'],
     queryFn: avinnaApi.listProjects,
+  });
+
+  const projectDetailsQuery = useQuery({
+    queryKey: ['project', 'details', detailProjectId],
+    queryFn: () => avinnaApi.getProjectDetails(detailProjectId!),
+    enabled: Boolean(detailProjectId),
   });
 
   const {
@@ -71,6 +101,8 @@ export function ProjectsView({
       name: '',
       description: '',
       category: 'image',
+      tagsText: '',
+      notes: '',
     },
   });
 
@@ -81,6 +113,8 @@ export function ProjectsView({
       description: '',
       category: 'image',
       status: 'active',
+      tagsText: '',
+      notes: '',
     },
   });
 
@@ -91,15 +125,18 @@ export function ProjectsView({
         description: editingProject.description,
         category: editingProject.category,
         status: editingProject.status,
+        tagsText: (editingProject.tags ?? []).join(', '),
+        notes: editingProject.notes ?? '',
       });
     }
   }, [editingProject, editForm]);
 
   useEffect(() => {
-    if (!editingProject) return;
+    if (!editingProject && !detailProjectId) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !updateMutation.isPending) {
         setEditingProject(null);
+        setDetailProjectId(null);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -121,7 +158,14 @@ export function ProjectsView({
 
   const updateMutation = useMutation({
     mutationFn: ({ id, values }: { id: string; values: EditProjectFormValues }) =>
-      avinnaApi.updateProject(id, values),
+      avinnaApi.updateProject(id, {
+        name: values.name,
+        description: values.description,
+        category: values.category,
+        status: values.status,
+        tags: parseTags(values.tagsText),
+        notes: values.notes ?? '',
+      }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['projects'] });
       setEditingProject(null);
@@ -129,6 +173,30 @@ export function ProjectsView({
     },
     onError: (err) => {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to update project.');
+    },
+  });
+
+  const duplicateMutation = useMutation({
+    mutationFn: avinnaApi.duplicateProject,
+    onSuccess: async () => {
+      setErrorMsg(null);
+      await queryClient.invalidateQueries({ queryKey: ['projects'] });
+    },
+    onError: (err) => {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to duplicate project.');
+    },
+  });
+
+  const uploadThumbnailMutation = useMutation({
+    mutationFn: ({ id, imageDataUrl }: { id: string; imageDataUrl: string }) =>
+      avinnaApi.uploadProjectThumbnail(id, imageDataUrl),
+    onSuccess: async (res) => {
+      setErrorMsg(null);
+      setEditingProject(res.project);
+      await queryClient.invalidateQueries({ queryKey: ['projects'] });
+    },
+    onError: (err) => {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to upload cover thumbnail.');
     },
   });
 
@@ -161,17 +229,31 @@ export function ProjectsView({
     },
   });
 
+  const handleCoverUpload = async (projectId: string, e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      uploadThumbnailMutation.mutate({ id: projectId, imageDataUrl: dataUrl });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not read image file.');
+    }
+  };
+
   const allProjects = projectsQuery.data?.projects ?? [];
   const normalizedSearch = searchQuery.trim().toLowerCase();
   const projects = allProjects.filter((p) => {
     if (filterCategory !== 'all' && p.category !== filterCategory) return false;
     if (statusFilter !== 'all' && p.status !== statusFilter) return false;
     if (normalizedSearch) {
-      const hay = `${p.name} ${p.description} ${CATEGORY_LABELS[p.category]}`.toLowerCase();
+      const hay = `${p.name} ${p.description} ${(p.tags ?? []).join(' ')} ${CATEGORY_LABELS[p.category]}`.toLowerCase();
       if (!hay.includes(normalizedSearch)) return false;
     }
     return true;
   });
+
+  const details = projectDetailsQuery.data;
 
   return (
     <div className="space-y-6">
@@ -201,7 +283,7 @@ export function ProjectsView({
             <Input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search projects..."
+              placeholder="Search projects or tags..."
               className="pl-9"
               aria-label="Search projects"
             />
@@ -262,6 +344,8 @@ export function ProjectsView({
                 name: vals.name,
                 description: vals.description,
                 category: vals.category,
+                tags: parseTags(vals.tagsText),
+                notes: vals.notes ?? '',
               });
             })}
             className="space-y-4 max-w-2xl"
@@ -305,18 +389,36 @@ export function ProjectsView({
               </div>
             </div>
             <div className="space-y-1.5">
+              <label htmlFor="create-proj-tags" className="block text-xs font-medium text-[#C4C4D4]">
+                Tags (comma-separated)
+              </label>
+              <Input
+                id="create-proj-tags"
+                placeholder="editorial, noir, lookbook"
+                {...register('tagsText')}
+              />
+            </div>
+            <div className="space-y-1.5">
               <label htmlFor="create-proj-desc" className="block text-xs font-medium text-[#C4C4D4]">
                 Description
               </label>
               <Textarea
                 id="create-proj-desc"
-                rows={3}
-                placeholder="Creative direction, lighting references, and production notes..."
+                rows={2}
+                placeholder="Creative direction, lighting references, and production summary..."
                 {...register('description')}
               />
-              {errors.description ? (
-                <p className="text-xs text-[#FCA5A5]">{errors.description.message}</p>
-              ) : null}
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="create-proj-notes" className="block text-xs font-medium text-[#C4C4D4]">
+                Production Notes
+              </label>
+              <Textarea
+                id="create-proj-notes"
+                rows={3}
+                placeholder="Detailed shot guidelines, character continuity notes, deliverable specs..."
+                {...register('notes')}
+              />
             </div>
             <div className="flex flex-wrap items-center gap-3">
               <Button type="submit" variant="primary" disabled={createMutation.isPending}>
@@ -347,7 +449,7 @@ export function ProjectsView({
           title={allProjects.length === 0 ? 'No projects in this workspace' : 'No matching projects'}
           description={
             allProjects.length === 0
-              ? 'Create a project to organize generated images, character sheets, and creative direction.'
+              ? 'Create a project to organize generated images, character sheets, videos, and campaigns.'
               : 'Adjust your category, status, or search filter to view matching projects.'
           }
           action={
@@ -376,77 +478,114 @@ export function ProjectsView({
             const isToggling =
               toggleArchiveMutation.isPending && toggleArchiveMutation.variables?.id === project.id;
             return (
-              <Surface key={project.id} className="p-5 flex flex-col justify-between gap-5">
-                <div className="space-y-2">
-                  <div className="flex items-start justify-between gap-3">
-                    <h3 className="font-display text-lg font-semibold text-white leading-snug break-words">
-                      {project.name}
-                    </h3>
-                    <span
-                      className={`text-xs shrink-0 ${
-                        project.status === 'archived' ? 'text-[#84849A]' : 'text-[#C4B5FD]'
-                      }`}
-                    >
-                      {project.status === 'archived' ? 'Archived' : 'Active'}
-                    </span>
+              <Surface key={project.id} className="overflow-hidden flex flex-col justify-between">
+                {project.coverImageUrl ? (
+                  <div className="aspect-[16/7] bg-[#0E0E14] border-b border-white/[0.06] overflow-hidden">
+                    <img
+                      src={project.coverImageUrl}
+                      alt={`${project.name} cover`}
+                      className="w-full h-full object-cover"
+                    />
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-[#84849A] tabular-nums">
-                    <span>{CATEGORY_LABELS[project.category]}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{project.generationCount ?? 0} assets</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{formatShortDate(project.createdAt)}</span>
-                  </div>
-                  <p className="text-sm text-[#A6A6BA] line-clamp-2 leading-relaxed">
-                    {project.description || 'No project notes added.'}
-                  </p>
-                </div>
+                ) : null}
 
-                <div className="pt-3 border-t border-white/[0.07] flex flex-wrap items-center justify-between gap-2">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => onOpenProjectLibrary(project.id)}
-                  >
-                    Open Assets
-                  </Button>
-                  <div className="flex items-center gap-1">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      title="Edit project"
-                      aria-label={`Edit ${project.name}`}
-                      onClick={() => {
-                        setShowCreate(false);
-                        setEditingProject(project);
-                      }}
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={isToggling}
-                      title={project.status === 'active' ? 'Archive project' : 'Restore project'}
-                      aria-label={
-                        project.status === 'active'
-                          ? `Archive ${project.name}`
-                          : `Restore ${project.name}`
-                      }
-                      onClick={() => toggleArchiveMutation.mutate(project)}
-                    >
-                      <Archive className="w-3.5 h-3.5" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={deleteMutation.isPending}
-                      title="Delete project"
-                      aria-label={`Delete ${project.name}`}
-                      onClick={() => setPendingDelete(project)}
-                    >
-                      <Trash2 className="w-3.5 h-3.5 text-[#FCA5A5]" />
-                    </Button>
+                <div className="p-5 flex-1 flex flex-col justify-between gap-4">
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-3">
+                      <h3 className="font-display text-lg font-semibold text-white leading-snug break-words">
+                        {project.name}
+                      </h3>
+                      <span
+                        className={`text-xs shrink-0 ${
+                          project.status === 'archived' ? 'text-[#84849A]' : 'text-[#C4B5FD]'
+                        }`}
+                      >
+                        {project.status === 'archived' ? 'Archived' : 'Active'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-[#84849A] tabular-nums">
+                      <span>{CATEGORY_LABELS[project.category]}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{project.generationCount ?? 0} assets</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{formatShortDate(project.createdAt)}</span>
+                    </div>
+                    {project.tags?.length ? (
+                      <div className="text-[11px] font-mono text-[#9E9EB2]">
+                        {project.tags.join(' · ')}
+                      </div>
+                    ) : null}
+                    <p className="text-sm text-[#A6A6BA] line-clamp-2 leading-relaxed">
+                      {project.description || 'No project description added.'}
+                    </p>
+                  </div>
+
+                  <div className="pt-3 border-t border-white/[0.07] flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setDetailProjectId(project.id)}
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        Details
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => onOpenProjectLibrary(project.id)}
+                      >
+                        Assets
+                      </Button>
+                    </div>
+                    <div className="flex items-center gap-0.5">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={duplicateMutation.isPending}
+                        title="Duplicate project"
+                        aria-label={`Duplicate ${project.name}`}
+                        onClick={() => duplicateMutation.mutate(project.id)}
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        title="Edit project"
+                        aria-label={`Edit ${project.name}`}
+                        onClick={() => {
+                          setShowCreate(false);
+                          setEditingProject(project);
+                        }}
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={isToggling}
+                        title={project.status === 'active' ? 'Archive project' : 'Restore project'}
+                        aria-label={
+                          project.status === 'active'
+                            ? `Archive ${project.name}`
+                            : `Restore ${project.name}`
+                        }
+                        onClick={() => toggleArchiveMutation.mutate(project)}
+                      >
+                        <Archive className="w-3.5 h-3.5" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={deleteMutation.isPending}
+                        title="Delete project"
+                        aria-label={`Delete ${project.name}`}
+                        onClick={() => setPendingDelete(project)}
+                      >
+                        <Trash2 className="w-3.5 h-3.5 text-[#FCA5A5]" />
+                      </Button>
+                    </div>
                   </div>
                 </div>
               </Surface>
@@ -454,6 +593,136 @@ export function ProjectsView({
           })}
         </div>
       )}
+
+      {/* Project Details Modal */}
+      {detailProjectId ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="detail-project-title"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setDetailProjectId(null)}
+        >
+          <div className="w-full max-w-2xl" onClick={(e) => e.stopPropagation()}>
+            <Surface className="w-full p-5 sm:p-6 max-h-[90dvh] overflow-y-auto space-y-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 id="detail-project-title" className="font-display text-lg font-semibold text-white">
+                  {details?.project.name ?? 'Project Workspace Summary'}
+                </h3>
+                {details?.project ? (
+                  <p className="text-xs text-[#8E8EA4] mt-0.5">
+                    {CATEGORY_LABELS[details.project.category]} · Created {formatShortDate(details.project.createdAt)}
+                  </p>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                aria-label="Close project details"
+                onClick={() => setDetailProjectId(null)}
+                className="p-2 -mr-1 rounded-lg text-[#9898AC] hover:text-white hover:bg-white/[0.06] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {projectDetailsQuery.isLoading ? (
+              <Skeleton className="h-44" />
+            ) : details ? (
+              <div className="space-y-5">
+                {details.project.coverImageUrl ? (
+                  <img
+                    src={details.project.coverImageUrl}
+                    alt={details.project.name}
+                    className="w-full max-h-48 object-cover rounded-lg border border-white/[0.08]"
+                  />
+                ) : null}
+
+                {details.project.description ? (
+                  <div className="space-y-1">
+                    <div className="text-xs font-medium text-[#8E8EA4]">Description</div>
+                    <p className="text-sm text-[#E4E4EE] leading-relaxed">{details.project.description}</p>
+                  </div>
+                ) : null}
+
+                {details.project.notes ? (
+                  <div className="space-y-1">
+                    <div className="text-xs font-medium text-[#8E8EA4]">Production Notes</div>
+                    <p className="text-xs text-[#B4B4C6] leading-relaxed whitespace-pre-wrap">
+                      {details.project.notes}
+                    </p>
+                  </div>
+                ) : null}
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+                  <div className="rounded-lg bg-[#101016] border border-white/[0.07] p-3">
+                    <div className="text-[#84849A]">Generations</div>
+                    <div className="text-lg font-semibold text-white tabular-nums mt-0.5">
+                      {details.generations.length}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-[#101016] border border-white/[0.07] p-3">
+                    <div className="text-[#84849A]">Characters</div>
+                    <div className="text-lg font-semibold text-white tabular-nums mt-0.5">
+                      {details.characters.length}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-[#101016] border border-white/[0.07] p-3">
+                    <div className="text-[#84849A]">Video Projects</div>
+                    <div className="text-lg font-semibold text-white tabular-nums mt-0.5">
+                      {details.videoProjects.length}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-[#101016] border border-white/[0.07] p-3">
+                    <div className="text-[#84849A]">Ad Campaigns</div>
+                    <div className="text-lg font-semibold text-white tabular-nums mt-0.5">
+                      {details.adCampaigns.length}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-[#101016] border border-white/[0.07] p-3">
+                    <div className="text-[#84849A]">Short Films</div>
+                    <div className="text-lg font-semibold text-white tabular-nums mt-0.5">
+                      {details.filmProjects.length}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-[#101016] border border-white/[0.07] p-3">
+                    <div className="text-[#84849A]">Clipper Jobs</div>
+                    <div className="text-lg font-semibold text-white tabular-nums mt-0.5">
+                      {details.clipperJobs.length}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-white/[0.08]">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      const p = details.project;
+                      setDetailProjectId(null);
+                      setEditingProject(p);
+                    }}
+                  >
+                    Edit Settings & Cover
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => {
+                      const id = details.project.id;
+                      setDetailProjectId(null);
+                      onOpenProjectLibrary(id);
+                    }}
+                  >
+                    Open Project Library
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+            </Surface>
+          </div>
+        </div>
+      ) : null}
 
       {/* Edit Project Modal */}
       {editingProject ? (
@@ -488,6 +757,32 @@ export function ProjectsView({
                 >
                   <X className="w-4 h-4" />
                 </button>
+              </div>
+
+              <div className="space-y-2 rounded-lg bg-[#101016] border border-white/[0.07] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[#C4C4D4]">Cover Thumbnail</span>
+                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#181822] border border-white/10 text-xs text-white cursor-pointer hover:border-[#A78BFA]/50">
+                    <Upload className="w-3.5 h-3.5" />
+                    {uploadThumbnailMutation.isPending ? 'Uploading...' : 'Upload Image'}
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="sr-only"
+                      disabled={uploadThumbnailMutation.isPending}
+                      onChange={(e) => void handleCoverUpload(editingProject.id, e)}
+                    />
+                  </label>
+                </div>
+                {editingProject.coverImageUrl ? (
+                  <img
+                    src={editingProject.coverImageUrl}
+                    alt={`${editingProject.name} cover`}
+                    className="w-full h-28 object-cover rounded border border-white/[0.07]"
+                  />
+                ) : (
+                  <p className="text-[11px] text-[#7A7A90]">No cover thumbnail uploaded.</p>
+                )}
               </div>
 
               <div className="space-y-1.5">
@@ -526,15 +821,24 @@ export function ProjectsView({
               </div>
 
               <div className="space-y-1.5">
+                <label htmlFor="edit-proj-tags" className="block text-xs font-medium text-[#C4C4D4]">
+                  Tags (comma-separated)
+                </label>
+                <Input id="edit-proj-tags" {...editForm.register('tagsText')} />
+              </div>
+
+              <div className="space-y-1.5">
                 <label htmlFor="edit-proj-desc" className="block text-xs font-medium text-[#C4C4D4]">
                   Description
                 </label>
-                <Textarea id="edit-proj-desc" rows={3} {...editForm.register('description')} />
-                {editForm.formState.errors.description ? (
-                  <p className="text-xs text-[#FCA5A5]">
-                    {editForm.formState.errors.description.message}
-                  </p>
-                ) : null}
+                <Textarea id="edit-proj-desc" rows={2} {...editForm.register('description')} />
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="edit-proj-notes" className="block text-xs font-medium text-[#C4C4D4]">
+                  Production Notes
+                </label>
+                <Textarea id="edit-proj-notes" rows={3} {...editForm.register('notes')} />
               </div>
 
               <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-white/[0.08]">
@@ -575,4 +879,3 @@ export function ProjectsView({
     </div>
   );
 }
-
