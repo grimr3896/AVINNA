@@ -114,6 +114,12 @@ export async function describeReferenceImage(params: {
   mimeType: string;
   goal?: string;
 }): Promise<{ description: string; visualTraits: string; modelUsed: string }> {
+  if (!quotaManager.isQuotaAvailable('gemini')) {
+    throw new AvinnaAIError(
+      'Gemini free-tier quota is currently exhausted. Please wait for reset before analyzing images.',
+      { code: 'QUOTA_EXHAUSTED', providerId: 'gemini', httpStatus: 429 },
+    );
+  }
   const ai = getGeminiClient();
   const model = 'gemini-helium';
   quotaManager.recordRequest('gemini');
@@ -168,6 +174,12 @@ export async function generateCharacterConcept(params: {
   concept: string;
   archetype?: string;
 }): Promise<{ name: string; archetype: string; description: string; visualTraits: string; modelUsed: string }> {
+  if (!quotaManager.isQuotaAvailable('gemini')) {
+    throw new AvinnaAIError(
+      'Gemini free-tier quota is currently exhausted. Please wait for reset before drafting character concepts.',
+      { code: 'QUOTA_EXHAUSTED', providerId: 'gemini', httpStatus: 429 },
+    );
+  }
   const ai = getGeminiClient();
   const model = 'gemini-helium';
   quotaManager.recordRequest('gemini');
@@ -219,6 +231,12 @@ export async function generateCreativeBrief(params: {
   brief: string;
   format?: string;
 }): Promise<{ title: string; summary: string; sections: Array<{ heading: string; content: string }>; modelUsed: string }> {
+  if (!quotaManager.isQuotaAvailable('gemini')) {
+    throw new AvinnaAIError(
+      'Gemini free-tier quota is currently exhausted. Please wait for reset before generating creative briefs.',
+      { code: 'QUOTA_EXHAUSTED', providerId: 'gemini', httpStatus: 429 },
+    );
+  }
   const ai = getGeminiClient();
   const model = 'gemini-helium';
   quotaManager.recordRequest('gemini');

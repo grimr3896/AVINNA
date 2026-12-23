@@ -106,12 +106,47 @@ export interface RouteImageGenerationInput {
   referenceImageDataUrl?: string | null;
 }
 
+export function isValidImageMagicBytes(buffer: Buffer, mimeType: string): boolean {
+  if (buffer.byteLength < 12) return false;
+  if (mimeType === 'image/png') {
+    return (
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47
+    );
+  }
+  if (mimeType === 'image/jpeg') {
+    return buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  }
+  if (mimeType === 'image/webp') {
+    return (
+      buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  return false;
+}
+
 function decodeReferenceDataUrl(dataUrl: string): { buffer: Buffer; mimeType: string } | null {
   const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim());
-  if (!match) return null;
+  if (!match) {
+    throw new AvinnaAIError('Reference image must be a valid PNG, JPEG, or WEBP upload.', {
+      code: 'UNSUPPORTED_MODEL',
+      providerId: 'cloudflare',
+      httpStatus: 400,
+    });
+  }
   const buffer = Buffer.from(match[2], 'base64');
   if (buffer.byteLength > 8 * 1024 * 1024) {
     throw new AvinnaAIError('Reference image exceeds 8MB limit.', {
+      code: 'UNSUPPORTED_MODEL',
+      providerId: 'cloudflare',
+      httpStatus: 400,
+    });
+  }
+  if (!isValidImageMagicBytes(buffer, match[1])) {
+    throw new AvinnaAIError('Uploaded file contents do not match PNG, JPEG, or WEBP format.', {
       code: 'UNSUPPORTED_MODEL',
       providerId: 'cloudflare',
       httpStatus: 400,

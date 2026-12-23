@@ -157,23 +157,54 @@ export class SupabaseStore implements AvinnaStore {
   }
 
   async listProjects(userId: string): Promise<Project[]> {
-    const { data, error } = await this.admin
-      .from('projects')
-      .select('*')
-      .eq('user_id', userId)
-      .order('created_at', { ascending: false });
+    const [{ data, error }, { data: genRows }] = await Promise.all([
+      this.admin
+        .from('projects')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false }),
+      this.admin
+        .from('generations')
+        .select('project_id')
+        .eq('user_id', userId)
+        .not('project_id', 'is', null),
+    ]);
     if (error) throw new Error(error.message);
-    return (data ?? []).map((row) => mapProjectRow(row as Record<string, unknown>));
+
+    const counts = new Map<string, number>();
+    for (const row of genRows ?? []) {
+      const pid = row.project_id ? String(row.project_id) : '';
+      if (pid) counts.set(pid, (counts.get(pid) ?? 0) + 1);
+    }
+
+    return (data ?? []).map((row) => {
+      const project = mapProjectRow(row as Record<string, unknown>);
+      return {
+        ...project,
+        generationCount: counts.get(project.id) ?? 0,
+      };
+    });
   }
 
   async getProject(userId: string, projectId: string): Promise<Project | null> {
-    const { data } = await this.admin
-      .from('projects')
-      .select('*')
-      .eq('id', projectId)
-      .eq('user_id', userId)
-      .maybeSingle();
-    return data ? mapProjectRow(data as Record<string, unknown>) : null;
+    const [{ data }, { count }] = await Promise.all([
+      this.admin
+        .from('projects')
+        .select('*')
+        .eq('id', projectId)
+        .eq('user_id', userId)
+        .maybeSingle(),
+      this.admin
+        .from('generations')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_id', userId)
+        .eq('project_id', projectId),
+    ]);
+    if (!data) return null;
+    return {
+      ...mapProjectRow(data as Record<string, unknown>),
+      generationCount: count ?? 0,
+    };
   }
 
   async createProject(userId: string, input: CreateProjectInput): Promise<Project> {
@@ -388,6 +419,16 @@ export class SupabaseStore implements AvinnaStore {
   }
 
   async toggleFavorite(userId: string, generationId: string): Promise<{ isFavorite: boolean }> {
+    const { data: gen } = await this.admin
+      .from('generations')
+      .select('id')
+      .eq('id', generationId)
+      .eq('user_id', userId)
+      .maybeSingle();
+    if (!gen) {
+      throw new Error('Generation not found.');
+    }
+
     const { data: existing } = await this.admin
       .from('favorites')
       .select('id')

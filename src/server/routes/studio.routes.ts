@@ -1,23 +1,35 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { isValidImageMagicBytes } from '../../services/ai/router.ts';
 import { getStore } from '../db/index.ts';
-import { requireAuth, requireInteractiveUser, type AuthenticatedRequest } from '../middleware/auth.ts';
+import {
+  requireAuth,
+  requireInteractiveUser,
+  requireMcpScope,
+  type AuthenticatedRequest,
+} from '../middleware/auth.ts';
 import { generateMcpToken } from '../security/crypto.ts';
 
 const router = Router();
+const uuidSchema = z.string().uuid();
 
 router.use(requireAuth);
 
 // --- Generations & Favorites ---
-router.get('/generations', async (req: AuthenticatedRequest, res) => {
+router.get('/generations', requireMcpScope('generations:read'), async (req: AuthenticatedRequest, res) => {
   try {
-    const projectId = typeof req.query.projectId === 'string' ? req.query.projectId : undefined;
+    const rawProjectId = typeof req.query.projectId === 'string' ? req.query.projectId.trim() : undefined;
+    if (rawProjectId && !uuidSchema.safeParse(rawProjectId).success) {
+      res.status(400).json({ error: 'Invalid projectId filter format.', code: 'INVALID_ID' });
+      return;
+    }
+
     const favoritesOnly = req.query.favoritesOnly === 'true';
     const search = typeof req.query.search === 'string' ? req.query.search : undefined;
     const type = typeof req.query.type === 'string' ? req.query.type : undefined;
 
     const generations = await getStore().listGenerations(req.authUser!.id, {
-      projectId,
+      projectId: rawProjectId,
       favoritesOnly,
       search,
       type,
@@ -28,16 +40,32 @@ router.get('/generations', async (req: AuthenticatedRequest, res) => {
   }
 });
 
-router.get('/generations/:id', async (req: AuthenticatedRequest, res) => {
-  const generation = await getStore().getGeneration(req.authUser!.id, String(req.params.id));
-  if (!generation) {
-    res.status(404).json({ error: 'Generation not found.' });
+router.get('/generations/:id', requireMcpScope('generations:read'), async (req: AuthenticatedRequest, res) => {
+  const idCheck = uuidSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    res.status(400).json({ error: 'Invalid generation ID format.', code: 'INVALID_ID' });
     return;
   }
-  res.json({ generation });
+
+  try {
+    const generation = await getStore().getGeneration(req.authUser!.id, idCheck.data);
+    if (!generation) {
+      res.status(404).json({ error: 'Generation not found.' });
+      return;
+    }
+    res.json({ generation });
+  } catch (error) {
+    res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to load generation.' });
+  }
 });
 
-router.patch('/generations/:id/project', async (req: AuthenticatedRequest, res) => {
+router.patch('/generations/:id/project', requireMcpScope('generations:write'), async (req: AuthenticatedRequest, res) => {
+  const idCheck = uuidSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    res.status(400).json({ error: 'Invalid generation ID format.', code: 'INVALID_ID' });
+    return;
+  }
+
   const schema = z.object({ projectId: z.string().uuid().nullable() });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -45,41 +73,63 @@ router.patch('/generations/:id/project', async (req: AuthenticatedRequest, res) 
     return;
   }
 
-  const store = getStore();
-  if (parsed.data.projectId) {
-    const proj = await store.getProject(req.authUser!.id, parsed.data.projectId);
-    if (!proj) {
-      res.status(404).json({ error: 'Target project not found.' });
+  try {
+    const store = getStore();
+    if (parsed.data.projectId) {
+      const proj = await store.getProject(req.authUser!.id, parsed.data.projectId);
+      if (!proj) {
+        res.status(404).json({ error: 'Target project not found.' });
+        return;
+      }
+    }
+
+    const updated = await store.updateGeneration(req.authUser!.id, idCheck.data, {
+      projectId: parsed.data.projectId,
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Generation not found.' });
       return;
     }
+    res.json({ generation: updated });
+  } catch (error) {
+    res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to update generation project.' });
   }
-
-  const updated = await store.updateGeneration(req.authUser!.id, String(req.params.id), {
-    projectId: parsed.data.projectId,
-  });
-  if (!updated) {
-    res.status(404).json({ error: 'Generation not found.' });
-    return;
-  }
-  res.json({ generation: updated });
 });
 
-router.post('/generations/:id/favorite', async (req: AuthenticatedRequest, res) => {
+router.post('/generations/:id/favorite', requireMcpScope('generations:write'), async (req: AuthenticatedRequest, res) => {
+  const idCheck = uuidSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    res.status(400).json({ error: 'Invalid generation ID format.', code: 'INVALID_ID' });
+    return;
+  }
+
   try {
-    const result = await getStore().toggleFavorite(req.authUser!.id, String(req.params.id));
+    const result = await getStore().toggleFavorite(req.authUser!.id, idCheck.data);
     res.json(result);
   } catch (error) {
-    res.status(404).json({ error: error instanceof Error ? error.message : 'Generation not found.' });
+    const message = error instanceof Error ? error.message : 'Generation not found.';
+    const status = message.toLowerCase().includes('not found') ? 404 : 500;
+    res.status(status).json({ error: message });
   }
 });
 
-router.delete('/generations/:id', async (req: AuthenticatedRequest, res) => {
-  const deleted = await getStore().deleteGeneration(req.authUser!.id, String(req.params.id));
-  if (!deleted) {
-    res.status(404).json({ error: 'Generation not found.' });
+router.delete('/generations/:id', requireMcpScope('generations:write'), async (req: AuthenticatedRequest, res) => {
+  const idCheck = uuidSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    res.status(400).json({ error: 'Invalid generation ID format.', code: 'INVALID_ID' });
     return;
   }
-  res.json({ deleted: true });
+
+  try {
+    const deleted = await getStore().deleteGeneration(req.authUser!.id, idCheck.data);
+    if (!deleted) {
+      res.status(404).json({ error: 'Generation not found.' });
+      return;
+    }
+    res.json({ deleted: true });
+  } catch (error) {
+    res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to delete generation.' });
+  }
 });
 
 // --- Characters ---
@@ -91,43 +141,104 @@ const createCharacterSchema = z.object({
   visualTraits: z.string().trim().max(2000).default(''),
 });
 
+const updateCharacterSchema = z.object({
+  projectId: z.string().uuid().nullable().optional(),
+  name: z.string().trim().min(1, 'Character name cannot be empty.').max(120).optional(),
+  archetype: z.string().trim().max(120).optional(),
+  description: z.string().trim().max(2500).optional(),
+  visualTraits: z.string().trim().max(2000).optional(),
+});
+
 const uploadRefSchema = z.object({
   imageDataUrl: z.string().min(20).max(12_000_000),
   caption: z.string().trim().max(240).default('Reference Frame'),
 });
 
-router.get('/characters', async (req: AuthenticatedRequest, res) => {
-  const characters = await getStore().listCharacters(req.authUser!.id);
-  res.json({ characters });
+router.get('/characters', requireMcpScope('characters:read'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const characters = await getStore().listCharacters(req.authUser!.id);
+    res.json({ characters });
+  } catch (error) {
+    res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to list characters.' });
+  }
 });
 
-router.post('/characters', async (req: AuthenticatedRequest, res) => {
+router.post('/characters', requireInteractiveUser, async (req: AuthenticatedRequest, res) => {
   const parsed = createCharacterSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid character payload.' });
     return;
   }
 
-  const store = getStore();
-  if (parsed.data.projectId) {
-    const proj = await store.getProject(req.authUser!.id, parsed.data.projectId);
-    if (!proj) {
-      res.status(404).json({ error: 'Project not found.' });
-      return;
+  try {
+    const store = getStore();
+    if (parsed.data.projectId) {
+      const proj = await store.getProject(req.authUser!.id, parsed.data.projectId);
+      if (!proj) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
     }
-  }
 
-  const character = await store.createCharacter(req.authUser!.id, {
-    projectId: parsed.data.projectId ?? null,
-    name: parsed.data.name,
-    archetype: parsed.data.archetype,
-    description: parsed.data.description,
-    visualTraits: parsed.data.visualTraits,
-  });
-  res.status(201).json({ character });
+    const character = await store.createCharacter(req.authUser!.id, {
+      projectId: parsed.data.projectId ?? null,
+      name: parsed.data.name,
+      archetype: parsed.data.archetype,
+      description: parsed.data.description,
+      visualTraits: parsed.data.visualTraits,
+    });
+    res.status(201).json({ character });
+  } catch (error) {
+    res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to create character.' });
+  }
 });
 
-router.post('/characters/:id/references', async (req: AuthenticatedRequest, res) => {
+router.patch('/characters/:id', requireInteractiveUser, async (req: AuthenticatedRequest, res) => {
+  const idCheck = uuidSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    res.status(400).json({ error: 'Invalid character ID format.', code: 'INVALID_ID' });
+    return;
+  }
+
+  const parsed = updateCharacterSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid character update.' });
+    return;
+  }
+
+  if (Object.keys(parsed.data).length === 0) {
+    res.status(400).json({ error: 'At least one character field must be provided for update.' });
+    return;
+  }
+
+  try {
+    const store = getStore();
+    if (parsed.data.projectId) {
+      const proj = await store.getProject(req.authUser!.id, parsed.data.projectId);
+      if (!proj) {
+        res.status(404).json({ error: 'Target project not found.' });
+        return;
+      }
+    }
+
+    const character = await store.updateCharacter(req.authUser!.id, idCheck.data, parsed.data);
+    if (!character) {
+      res.status(404).json({ error: 'Character not found.' });
+      return;
+    }
+    res.json({ character });
+  } catch (error) {
+    res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to update character.' });
+  }
+});
+
+router.post('/characters/:id/references', requireInteractiveUser, async (req: AuthenticatedRequest, res) => {
+  const idCheck = uuidSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    res.status(400).json({ error: 'Invalid character ID format.', code: 'INVALID_ID' });
+    return;
+  }
+
   const parsed = uploadRefSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Valid image upload payload is required.' });
@@ -147,39 +258,56 @@ router.post('/characters/:id/references', async (req: AuthenticatedRequest, res)
     res.status(400).json({ error: 'Uploaded reference image exceeds 8MB limit.' });
     return;
   }
-
-  const store = getStore();
-  const charId = String(req.params.id);
-  const existing = await store.getCharacter(req.authUser!.id, charId);
-  if (!existing) {
-    res.status(404).json({ error: 'Character not found.' });
+  if (!isValidImageMagicBytes(buffer, match[1])) {
+    res.status(400).json({ error: 'File contents do not match declared PNG, JPEG, or WEBP format.' });
     return;
   }
 
-  const ext = match[1] === 'image/png' ? 'png' : match[1] === 'image/webp' ? 'webp' : 'jpg';
-  const stored = await store.saveAsset({
-    userId: req.authUser!.id,
-    folder: 'characters',
-    filename: `char_${charId}.${ext}`,
-    mimeType: match[1],
-    buffer,
-  });
+  try {
+    const store = getStore();
+    const existing = await store.getCharacter(req.authUser!.id, idCheck.data);
+    if (!existing) {
+      res.status(404).json({ error: 'Character not found.' });
+      return;
+    }
 
-  const reference = await store.addCharacterReference(req.authUser!.id, charId, {
-    storagePath: stored.storagePath,
-    publicUrl: stored.publicUrl,
-    caption: parsed.data.caption,
-  });
-  res.status(201).json({ reference });
+    const ext = match[1] === 'image/png' ? 'png' : match[1] === 'image/webp' ? 'webp' : 'jpg';
+    const stored = await store.saveAsset({
+      userId: req.authUser!.id,
+      folder: 'characters',
+      filename: `char_${idCheck.data}.${ext}`,
+      mimeType: match[1],
+      buffer,
+    });
+
+    const reference = await store.addCharacterReference(req.authUser!.id, idCheck.data, {
+      storagePath: stored.storagePath,
+      publicUrl: stored.publicUrl,
+      caption: parsed.data.caption,
+    });
+    res.status(201).json({ reference });
+  } catch (error) {
+    res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to store reference image.' });
+  }
 });
 
-router.delete('/characters/:id', async (req: AuthenticatedRequest, res) => {
-  const deleted = await getStore().deleteCharacter(req.authUser!.id, String(req.params.id));
-  if (!deleted) {
-    res.status(404).json({ error: 'Character not found.' });
+router.delete('/characters/:id', requireInteractiveUser, async (req: AuthenticatedRequest, res) => {
+  const idCheck = uuidSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    res.status(400).json({ error: 'Invalid character ID format.', code: 'INVALID_ID' });
     return;
   }
-  res.json({ deleted: true });
+
+  try {
+    const deleted = await getStore().deleteCharacter(req.authUser!.id, idCheck.data);
+    if (!deleted) {
+      res.status(404).json({ error: 'Character not found.' });
+      return;
+    }
+    res.json({ deleted: true });
+  } catch (error) {
+    res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to delete character.' });
+  }
 });
 
 // --- MCP Connections (Interactive User Session Only) ---
@@ -202,8 +330,12 @@ const createMcpSchema = z.object({
 });
 
 router.get('/mcp/connections', requireInteractiveUser, async (req: AuthenticatedRequest, res) => {
-  const connections = await getStore().listMcpConnections(req.authUser!.id);
-  res.json({ connections });
+  try {
+    const connections = await getStore().listMcpConnections(req.authUser!.id);
+    res.json({ connections });
+  } catch (error) {
+    res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to list MCP connections.' });
+  }
 });
 
 router.post('/mcp/connections', requireInteractiveUser, async (req: AuthenticatedRequest, res) => {
@@ -213,28 +345,43 @@ router.post('/mcp/connections', requireInteractiveUser, async (req: Authenticate
     return;
   }
 
-  const { plaintext, hash, prefix } = generateMcpToken();
-  const connection = await getStore().createMcpConnection(req.authUser!.id, {
-    name: parsed.data.name,
-    clientType: parsed.data.clientType,
-    tokenHash: hash,
-    tokenPrefix: prefix,
-    scopes: parsed.data.scopes,
-  });
+  try {
+    const { plaintext, hash, prefix } = generateMcpToken();
+    const connection = await getStore().createMcpConnection(req.authUser!.id, {
+      name: parsed.data.name,
+      clientType: parsed.data.clientType,
+      tokenHash: hash,
+      tokenPrefix: prefix,
+      scopes: parsed.data.scopes,
+    });
 
-  res.status(201).json({
-    connection,
-    accessToken: plaintext,
-  });
+    res.status(201).json({
+      connection,
+      accessToken: plaintext,
+    });
+  } catch (error) {
+    res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to create MCP connection.' });
+  }
 });
 
 router.delete('/mcp/connections/:id', requireInteractiveUser, async (req: AuthenticatedRequest, res) => {
-  const revoked = await getStore().revokeMcpConnection(req.authUser!.id, String(req.params.id));
-  if (!revoked) {
-    res.status(404).json({ error: 'MCP connection not found.' });
+  const idCheck = uuidSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    res.status(400).json({ error: 'Invalid MCP connection ID format.', code: 'INVALID_ID' });
     return;
   }
-  res.json({ revoked: true });
+
+  try {
+    const revoked = await getStore().revokeMcpConnection(req.authUser!.id, idCheck.data);
+    if (!revoked) {
+      res.status(404).json({ error: 'MCP connection not found.' });
+      return;
+    }
+    res.json({ revoked: true });
+  } catch (error) {
+    res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to revoke MCP connection.' });
+  }
 });
 
 export default router;
+

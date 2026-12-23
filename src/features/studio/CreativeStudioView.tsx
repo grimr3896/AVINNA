@@ -1,12 +1,24 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, FolderKanban, ImageIcon, Network, Users } from 'lucide-react';
+import { ArrowRight, FolderKanban, ImageIcon, Network, RefreshCw, Users } from 'lucide-react';
 import type { AvinnaRoute } from '../../components/layout/StudioShell.tsx';
-import { Button, EmptyState, Skeleton, Surface } from '../../components/ui/primitives.tsx';
+import {
+  Button,
+  EmptyState,
+  InlineBanner,
+  Skeleton,
+  Surface,
+} from '../../components/ui/primitives.tsx';
 import { avinnaApi } from '../../lib/api-client.ts';
 import { formatDurationMs, formatShortDate } from '../../lib/utils.ts';
 
-export function CreativeStudioView({ onNavigate }: { onNavigate: (route: AvinnaRoute) => void }) {
+export function CreativeStudioView({
+  onNavigate,
+  onOpenProjectLibrary,
+}: {
+  onNavigate: (route: AvinnaRoute) => void;
+  onOpenProjectLibrary: (projectId: string) => void;
+}) {
   const [stageError, setStageError] = useState(false);
 
   const projectsQuery = useQuery({
@@ -35,11 +47,42 @@ export function CreativeStudioView({ onNavigate }: { onNavigate: (route: AvinnaR
   const favoritesCount = generations.filter((g) => g.isFavorite).length;
   const readyProviders = (healthQuery.data?.providers ?? []).filter((p) => p.status === 'ready');
 
+  const queryError =
+    projectsQuery.error ||
+    generationsQuery.error ||
+    charactersQuery.error ||
+    healthQuery.error;
+
+  const refetchAll = () => {
+    void projectsQuery.refetch();
+    void generationsQuery.refetch();
+    void charactersQuery.refetch();
+    void healthQuery.refetch();
+  };
+
   return (
-    <div className="space-y-8">
+    <div className="space-y-6 sm:space-y-8">
+      {queryError ? (
+        <InlineBanner
+          tone="error"
+          title="Unable to load workspace summary"
+          message={
+            queryError instanceof Error
+              ? queryError.message
+              : 'One or more studio endpoints did not respond.'
+          }
+          action={
+            <Button variant="secondary" size="sm" onClick={refetchAll}>
+              <RefreshCw className="w-3.5 h-3.5" />
+              Retry
+            </Button>
+          }
+        />
+      ) : null}
+
       {/* Studio Overview Banner */}
       <Surface className="overflow-hidden grid lg:grid-cols-12 items-stretch">
-        <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-between gap-6">
+        <div className="lg:col-span-7 p-5 sm:p-8 flex flex-col justify-between gap-6">
           <div className="space-y-3">
             <div className="text-xs font-medium text-[#A78BFA]">Creative Studio</div>
             <h2 className="font-display text-2xl sm:text-3xl font-semibold text-white leading-tight max-w-xl">
@@ -68,7 +111,7 @@ export function CreativeStudioView({ onNavigate }: { onNavigate: (route: AvinnaR
           </div>
         </div>
 
-        <div className="lg:col-span-5 relative min-h-[220px] bg-[#101016] border-t lg:border-t-0 lg:border-l border-white/[0.08]">
+        <div className="lg:col-span-5 relative min-h-[200px] sm:min-h-[220px] bg-[#101016] border-t lg:border-t-0 lg:border-l border-white/[0.08]">
           {!stageError ? (
             <img
               src="/src/assets/images/avinna_studio_stage_1797969875060.jpg"
@@ -87,30 +130,34 @@ export function CreativeStudioView({ onNavigate }: { onNavigate: (route: AvinnaR
       </Surface>
 
       {/* Workspace Metrics Row */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         {[
           {
             label: 'Active Projects',
-            value: projects.filter((p) => p.status === 'active').length,
-            detail: `${projects.length} total`,
+            value: projectsQuery.isLoading
+              ? '—'
+              : projects.filter((p) => p.status === 'active').length,
+            detail: projectsQuery.isLoading ? 'Loading...' : `${projects.length} total`,
             route: '/projects' as AvinnaRoute,
           },
           {
             label: 'Generations',
-            value: generations.length,
-            detail: `${generations.filter((g) => g.status === 'completed').length} completed`,
+            value: generationsQuery.isLoading ? '—' : generations.length,
+            detail: generationsQuery.isLoading
+              ? 'Loading...'
+              : `${generations.filter((g) => g.status === 'completed').length} completed`,
             route: '/library' as AvinnaRoute,
           },
           {
             label: 'Favorites',
-            value: favoritesCount,
+            value: generationsQuery.isLoading ? '—' : favoritesCount,
             detail: 'Saved picks',
             route: '/favorites' as AvinnaRoute,
           },
           {
             label: 'Ready Providers',
-            value: readyProviders.length,
-            detail: `${characters.length} characters`,
+            value: healthQuery.isLoading ? '—' : readyProviders.length,
+            detail: charactersQuery.isLoading ? 'Loading...' : `${characters.length} characters`,
             route: '/system/integrations' as AvinnaRoute,
           },
         ].map((stat) => (
@@ -118,7 +165,7 @@ export function CreativeStudioView({ onNavigate }: { onNavigate: (route: AvinnaR
             key={stat.label}
             type="button"
             onClick={() => onNavigate(stat.route)}
-            className="text-left rounded-xl bg-[#14141C] border border-white/[0.08] p-5 hover:border-[#A78BFA]/40 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
+            className="text-left rounded-xl bg-[#14141C] border border-white/[0.08] p-4 sm:p-5 hover:border-[#A78BFA]/40 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
           >
             <div className="text-xs text-[#8E8EA4]">{stat.label}</div>
             <div className="mt-2 font-display text-2xl font-semibold text-white tabular-nums">
@@ -145,6 +192,17 @@ export function CreativeStudioView({ onNavigate }: { onNavigate: (route: AvinnaR
               <Skeleton className="h-56" />
               <Skeleton className="h-56" />
             </div>
+          ) : generationsQuery.isError ? (
+            <EmptyState
+              icon={<ImageIcon className="w-5 h-5" />}
+              title="Could not load recent generations"
+              description="Check server connectivity and try reloading your generation history."
+              action={
+                <Button variant="secondary" size="sm" onClick={() => void generationsQuery.refetch()}>
+                  Retry
+                </Button>
+              }
+            />
           ) : generations.length === 0 ? (
             <EmptyState
               icon={<ImageIcon className="w-5 h-5" />}
@@ -161,8 +219,17 @@ export function CreativeStudioView({ onNavigate }: { onNavigate: (route: AvinnaR
               {generations.slice(0, 4).map((gen) => {
                 const primaryAsset = gen.assets[0];
                 return (
-                  <Surface key={gen.id} className="overflow-hidden flex flex-col">
-                    <div className="aspect-[4/3] bg-[#0F0F15] border-b border-white/[0.06] overflow-hidden">
+                  <button
+                    key={gen.id}
+                    type="button"
+                    onClick={() =>
+                      gen.projectId
+                        ? onOpenProjectLibrary(gen.projectId)
+                        : onNavigate('/library')
+                    }
+                    className="text-left rounded-xl bg-[#14141C] border border-white/[0.08] hover:border-[#A78BFA]/40 transition-colors overflow-hidden flex flex-col cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
+                  >
+                    <div className="aspect-[4/3] w-full bg-[#0F0F15] border-b border-white/[0.06] overflow-hidden">
                       {primaryAsset ? (
                         <img
                           src={primaryAsset.publicUrl}
@@ -171,14 +238,14 @@ export function CreativeStudioView({ onNavigate }: { onNavigate: (route: AvinnaR
                           className="w-full h-full object-cover"
                         />
                       ) : (
-                        <div className="w-full h-full flex items-center justify-center p-4 text-xs text-[#7A7A90]">
+                        <div className="w-full h-full flex items-center justify-center p-4 text-xs text-[#7A7A90] text-center">
                           {gen.status === 'failed'
                             ? gen.errorMessage || 'Generation failed'
                             : `Status: ${gen.status}`}
                         </div>
                       )}
                     </div>
-                    <div className="p-4 space-y-1.5">
+                    <div className="p-4 space-y-1.5 w-full">
                       <p className="text-sm text-white line-clamp-2">{gen.prompt}</p>
                       <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#84849A] tabular-nums">
                         <span>{gen.resolution}</span>
@@ -188,7 +255,7 @@ export function CreativeStudioView({ onNavigate }: { onNavigate: (route: AvinnaR
                         <span>{formatDurationMs(gen.durationMs)}</span>
                       </div>
                     </div>
-                  </Surface>
+                  </button>
                 );
               })}
             </div>
@@ -257,18 +324,29 @@ export function CreativeStudioView({ onNavigate }: { onNavigate: (route: AvinnaR
 
           {projects.length > 0 ? (
             <Surface className="p-4 space-y-3">
-              <div className="text-xs font-medium text-[#8E8EA4]">Latest Projects</div>
-              <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-medium text-[#8E8EA4]">Latest Projects</div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/projects')}
+                  className="text-xs text-[#C4B5FD] hover:text-white cursor-pointer"
+                >
+                  All
+                </button>
+              </div>
+              <div className="space-y-1.5">
                 {projects.slice(0, 3).map((project) => (
-                  <div
+                  <button
                     key={project.id}
-                    className="flex items-center justify-between gap-2 text-sm"
+                    type="button"
+                    onClick={() => onOpenProjectLibrary(project.id)}
+                    className="w-full flex items-center justify-between gap-2 text-sm py-1.5 px-2 -mx-2 rounded-lg hover:bg-white/[0.04] transition-colors cursor-pointer text-left"
                   >
                     <span className="text-white truncate">{project.name}</span>
                     <span className="text-xs text-[#7A7A90] tabular-nums shrink-0">
                       {formatShortDate(project.createdAt)}
                     </span>
-                  </div>
+                  </button>
                 ))}
               </div>
             </Surface>
@@ -278,3 +356,4 @@ export function CreativeStudioView({ onNavigate }: { onNavigate: (route: AvinnaR
     </div>
   );
 }
+

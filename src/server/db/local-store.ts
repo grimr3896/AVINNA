@@ -232,15 +232,18 @@ export class LocalFileStore implements AvinnaStore {
     const idx = this.state.projects.findIndex((p) => p.id === projectId && p.userId === userId);
     if (idx === -1) return false;
     this.state.projects.splice(idx, 1);
+    const now = new Date().toISOString();
     // Detach generations and characters cleanly
     for (const gen of this.state.generations) {
       if (gen.userId === userId && gen.projectId === projectId) {
         gen.projectId = null;
+        gen.updatedAt = now;
       }
     }
     for (const char of this.state.characters) {
       if (char.userId === userId && char.projectId === projectId) {
         char.projectId = null;
+        char.updatedAt = now;
       }
     }
     this.persist();

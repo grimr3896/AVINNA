@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
   Clapperboard,
   Cpu,
@@ -86,7 +86,7 @@ export function getRouteMeta(route: AvinnaRoute): { section: string; label: stri
 export function StudioShell({
   activeRoute,
   onNavigate,
-  userEmail,
+  userEmail: _userEmail,
   userName,
   children,
 }: {
@@ -99,6 +99,22 @@ export function StudioShell({
   const [mobileOpen, setMobileOpen] = useState(false);
   const meta = getRouteMeta(activeRoute);
 
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [mobileOpen]);
+
   const handleSelect = (route: AvinnaRoute) => {
     onNavigate(route);
     setMobileOpen(false);
@@ -106,11 +122,11 @@ export function StudioShell({
 
   const sidebarContent = (
     <div className="flex flex-col h-full bg-[#0F0F15] border-r border-white/[0.08]">
-      <div className="h-16 px-5 flex items-center justify-between border-b border-white/[0.08]">
+      <div className="h-16 px-5 flex items-center justify-between border-b border-white/[0.08] shrink-0">
         <button
           type="button"
           onClick={() => handleSelect('/studio')}
-          className="text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA] rounded"
+          className="text-left min-h-[40px] flex items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA] rounded cursor-pointer"
         >
           <span className="font-display text-lg font-semibold tracking-tight text-white">
             AVINNA
@@ -120,7 +136,7 @@ export function StudioShell({
           type="button"
           aria-label="Close navigation"
           onClick={() => setMobileOpen(false)}
-          className="lg:hidden p-2 text-[#9898AC] hover:text-white rounded-lg"
+          className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center text-[#9898AC] hover:text-white rounded-lg cursor-pointer"
         >
           <X className="w-4 h-4" />
         </button>
@@ -139,9 +155,10 @@ export function StudioShell({
                 <button
                   key={item.route}
                   type="button"
+                  aria-current={isActive ? 'page' : undefined}
                   onClick={() => handleSelect(item.route)}
                   className={cn(
-                    'w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]',
+                    'w-full flex items-center justify-between px-3 min-h-[42px] lg:min-h-0 py-2 rounded-lg text-sm transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]',
                     isActive
                       ? 'bg-[#8B5CF6]/15 text-white font-medium'
                       : 'text-[#A2A2B6] hover:text-white hover:bg-white/[0.04]',
@@ -166,11 +183,11 @@ export function StudioShell({
         ))}
       </nav>
 
-      <div className="p-4 border-t border-white/[0.08]">
+      <div className="p-4 border-t border-white/[0.08] shrink-0">
         <button
           type="button"
           onClick={() => handleSelect('/system/settings')}
-          className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-white/[0.04] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
+          className="w-full text-left px-2 py-2 rounded-lg hover:bg-white/[0.04] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
         >
           <div className="text-sm font-medium text-white truncate">{userName}</div>
           <div className="text-xs text-[#84849A] truncate">Creative Workspace</div>
@@ -186,26 +203,32 @@ export function StudioShell({
         {sidebarContent}
       </aside>
 
-      {/* Mobile Drawer */}
+      {/* Mobile & Tablet Drawer */}
       {mobileOpen ? (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Workspace navigation"
+          className="fixed inset-0 z-50 lg:hidden flex"
+        >
           <div
-            className="fixed inset-0 bg-black/70"
+            className="fixed inset-0 bg-black/75 backdrop-blur-xs"
             onClick={() => setMobileOpen(false)}
           />
-          <aside className="relative z-10 w-64 h-full">{sidebarContent}</aside>
+          <aside className="relative z-10 w-72 max-w-[85vw] h-full">{sidebarContent}</aside>
         </div>
       ) : null}
 
       {/* Main Content Viewport */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-16 px-4 sm:px-8 border-b border-white/[0.08] bg-[#0B0B0F]/95 backdrop-blur sticky top-0 z-30 flex items-center justify-between gap-6">
+        <header className="h-16 px-4 sm:px-8 border-b border-white/[0.08] bg-[#0B0B0F]/95 backdrop-blur sticky top-0 z-30 flex items-center justify-between gap-4 sm:gap-6">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               aria-label="Open navigation"
+              aria-expanded={mobileOpen}
               onClick={() => setMobileOpen(true)}
-              className="lg:hidden p-2 -ml-2 rounded-lg text-[#B4B4C6] hover:text-white hover:bg-white/[0.05]"
+              className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center -ml-2 rounded-lg text-[#B4B4C6] hover:text-white hover:bg-white/[0.05] cursor-pointer"
             >
               <Menu className="w-5 h-5" />
             </button>
@@ -233,10 +256,11 @@ export function StudioShell({
           </div>
         </header>
 
-        <main className="flex-1 px-4 sm:px-8 py-6 sm:py-8 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-5 sm:py-8 max-w-[1440px] w-full mx-auto">
           {children}
         </main>
       </div>
     </div>
   );
 }
+

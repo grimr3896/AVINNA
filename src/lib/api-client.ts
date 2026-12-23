@@ -159,6 +159,21 @@ export const avinnaApi = {
       body: JSON.stringify(body),
     }),
 
+  updateCharacter: (
+    id: string,
+    body: {
+      projectId?: string | null;
+      name?: string;
+      archetype?: string;
+      description?: string;
+      visualTraits?: string;
+    },
+  ) =>
+    apiFetch<{ character: CharacterRecord }>(`/api/characters/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
   uploadCharacterReference: (id: string, body: { imageDataUrl: string; caption: string }) =>
     apiFetch<{ reference: CharacterReference }>(`/api/characters/${encodeURIComponent(id)}/references`, {
       method: 'POST',

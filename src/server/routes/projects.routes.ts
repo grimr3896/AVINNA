@@ -1,9 +1,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { getStore } from '../db/index.ts';
-import { requireAuth, type AuthenticatedRequest } from '../middleware/auth.ts';
+import { requireAuth, requireMcpScope, type AuthenticatedRequest } from '../middleware/auth.ts';
 
 const router = Router();
+const uuidSchema = z.string().uuid();
 
 const createProjectSchema = z.object({
   name: z.string().trim().min(1, 'Project name is required.').max(140),
@@ -14,7 +15,7 @@ const createProjectSchema = z.object({
 });
 
 const updateProjectSchema = z.object({
-  name: z.string().trim().min(1).max(140).optional(),
+  name: z.string().trim().min(1, 'Project name cannot be empty.').max(140).optional(),
   description: z.string().trim().max(1000).optional(),
   category: z
     .enum(['general', 'image', 'character', 'video', 'advertising', 'short_film'])
@@ -24,7 +25,7 @@ const updateProjectSchema = z.object({
 
 router.use(requireAuth);
 
-router.get('/', async (req: AuthenticatedRequest, res) => {
+router.get('/', requireMcpScope('projects:read'), async (req: AuthenticatedRequest, res) => {
   try {
     const projects = await getStore().listProjects(req.authUser!.id);
     res.json({ projects });
@@ -33,7 +34,7 @@ router.get('/', async (req: AuthenticatedRequest, res) => {
   }
 });
 
-router.post('/', async (req: AuthenticatedRequest, res) => {
+router.post('/', requireMcpScope('projects:write'), async (req: AuthenticatedRequest, res) => {
   const parsed = createProjectSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid project data.' });
@@ -52,10 +53,15 @@ router.post('/', async (req: AuthenticatedRequest, res) => {
   }
 });
 
-router.get('/:id', async (req: AuthenticatedRequest, res) => {
+router.get('/:id', requireMcpScope('projects:read'), async (req: AuthenticatedRequest, res) => {
+  const idCheck = uuidSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    res.status(400).json({ error: 'Invalid project ID format.', code: 'INVALID_ID' });
+    return;
+  }
+
   try {
-    const projectId = String(req.params.id);
-    const project = await getStore().getProject(req.authUser!.id, projectId);
+    const project = await getStore().getProject(req.authUser!.id, idCheck.data);
     if (!project) {
       res.status(404).json({ error: 'Project not found.' });
       return;
@@ -66,16 +72,26 @@ router.get('/:id', async (req: AuthenticatedRequest, res) => {
   }
 });
 
-router.patch('/:id', async (req: AuthenticatedRequest, res) => {
+router.patch('/:id', requireMcpScope('projects:write'), async (req: AuthenticatedRequest, res) => {
+  const idCheck = uuidSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    res.status(400).json({ error: 'Invalid project ID format.', code: 'INVALID_ID' });
+    return;
+  }
+
   const parsed = updateProjectSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid project update.' });
     return;
   }
 
+  if (Object.keys(parsed.data).length === 0) {
+    res.status(400).json({ error: 'At least one project field must be provided for update.' });
+    return;
+  }
+
   try {
-    const projectId = String(req.params.id);
-    const project = await getStore().updateProject(req.authUser!.id, projectId, parsed.data);
+    const project = await getStore().updateProject(req.authUser!.id, idCheck.data, parsed.data);
     if (!project) {
       res.status(404).json({ error: 'Project not found.' });
       return;
@@ -86,10 +102,15 @@ router.patch('/:id', async (req: AuthenticatedRequest, res) => {
   }
 });
 
-router.delete('/:id', async (req: AuthenticatedRequest, res) => {
+router.delete('/:id', requireMcpScope('projects:write'), async (req: AuthenticatedRequest, res) => {
+  const idCheck = uuidSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    res.status(400).json({ error: 'Invalid project ID format.', code: 'INVALID_ID' });
+    return;
+  }
+
   try {
-    const projectId = String(req.params.id);
-    const deleted = await getStore().deleteProject(req.authUser!.id, projectId);
+    const deleted = await getStore().deleteProject(req.authUser!.id, idCheck.data);
     if (!deleted) {
       res.status(404).json({ error: 'Project not found.' });
       return;
@@ -101,3 +122,4 @@ router.delete('/:id', async (req: AuthenticatedRequest, res) => {
 });
 
 export default router;
+

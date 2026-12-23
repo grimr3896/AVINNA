@@ -67,3 +67,21 @@ export function requireInteractiveUser(
   }
   next();
 }
+
+export function requireMcpScope(scope: string) {
+  return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
+    if (!req.mcpConnection) {
+      next();
+      return;
+    }
+    if (!req.mcpConnection.scopes.includes(scope)) {
+      res.status(403).json({
+        error: `MCP token lacks required scope: ${scope}`,
+        code: 'INSUFFICIENT_MCP_SCOPE',
+      });
+      return;
+    }
+    next();
+  };
+}
+

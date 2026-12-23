@@ -1,8 +1,9 @@
-import { useState, type ChangeEvent } from 'react';
+import { useEffect, useState, type ChangeEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Sparkles, Trash2, Upload, Users } from 'lucide-react';
+import { Pencil, Plus, RefreshCw, Sparkles, Trash2, Upload, Users, X } from 'lucide-react';
 import {
   Button,
+  ConfirmDialog,
   EmptyState,
   InlineBanner,
   Input,
@@ -13,6 +14,7 @@ import {
 } from '../../components/ui/primitives.tsx';
 import { avinnaApi } from '../../lib/api-client.ts';
 import { formatShortDate, readFileAsDataUrl } from '../../lib/utils.ts';
+import type { CharacterRecord } from '../../shared/types.ts';
 
 export function CharacterStudioView() {
   const queryClient = useQueryClient();
@@ -24,6 +26,25 @@ export function CharacterStudioView() {
   const [conceptSeed, setConceptSeed] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
+
+  const [editingChar, setEditingChar] = useState<CharacterRecord | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editArchetype, setEditArchetype] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [editVisualTraits, setEditVisualTraits] = useState('');
+  const [editProjectId, setEditProjectId] = useState('');
+  const [pendingDelete, setPendingDelete] = useState<CharacterRecord | null>(null);
+  const [uploadingCharId, setUploadingCharId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (editingChar) {
+      setEditName(editingChar.name);
+      setEditArchetype(editingChar.archetype);
+      setEditDescription(editingChar.description);
+      setEditVisualTraits(editingChar.visualTraits);
+      setEditProjectId(editingChar.projectId ?? '');
+    }
+  }, [editingChar]);
 
   const charactersQuery = useQuery({
     queryKey: ['characters'],
@@ -52,10 +73,10 @@ export function CharacterStudioView() {
   const createMutation = useMutation({
     mutationFn: () =>
       avinnaApi.createCharacter({
-        name,
-        archetype,
-        description,
-        visualTraits,
+        name: name.trim(),
+        archetype: archetype.trim(),
+        description: description.trim(),
+        visualTraits: visualTraits.trim(),
         projectId: projectId || null,
       }),
     onSuccess: async () => {
@@ -65,6 +86,7 @@ export function CharacterStudioView() {
       setDescription('');
       setVisualTraits('');
       setConceptSeed('');
+      setProjectId('');
       setShowForm(false);
       setErrorMsg(null);
     },
@@ -73,21 +95,61 @@ export function CharacterStudioView() {
     },
   });
 
+  const updateMutation = useMutation({
+    mutationFn: (id: string) =>
+      avinnaApi.updateCharacter(id, {
+        name: editName.trim(),
+        archetype: editArchetype.trim(),
+        description: editDescription.trim(),
+        visualTraits: editVisualTraits.trim(),
+        projectId: editProjectId || null,
+      }),
+    onSuccess: async () => {
+      setEditingChar(null);
+      setErrorMsg(null);
+      await queryClient.invalidateQueries({ queryKey: ['characters'] });
+    },
+    onError: (err) => {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update character.');
+    },
+  });
+
   const uploadRefMutation = useMutation({
-    mutationFn: ({ id, imageDataUrl }: { id: string; imageDataUrl: string }) =>
-      avinnaApi.uploadCharacterReference(id, { imageDataUrl, caption: 'Character Reference' }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['characters'] }),
-    onError: (err) => setErrorMsg(err instanceof Error ? err.message : 'Reference upload failed.'),
+    mutationFn: ({ id, imageDataUrl }: { id: string; imageDataUrl: string }) => {
+      setUploadingCharId(id);
+      return avinnaApi.uploadCharacterReference(id, {
+        imageDataUrl,
+        caption: 'Character Reference',
+      });
+    },
+    onSuccess: async () => {
+      setUploadingCharId(null);
+      setErrorMsg(null);
+      await queryClient.invalidateQueries({ queryKey: ['characters'] });
+    },
+    onError: (err) => {
+      setUploadingCharId(null);
+      setErrorMsg(err instanceof Error ? err.message : 'Reference upload failed.');
+    },
   });
 
   const deleteMutation = useMutation({
     mutationFn: avinnaApi.deleteCharacter,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['characters'] }),
+    onSuccess: async () => {
+      setPendingDelete(null);
+      setErrorMsg(null);
+      await queryClient.invalidateQueries({ queryKey: ['characters'] });
+    },
+    onError: (err) => {
+      setPendingDelete(null);
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete character.');
+    },
   });
 
   const handleUploadForChar = async (charId: string, e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    e.target.value = '';
+    if (!file || uploadRefMutation.isPending) return;
     try {
       const imageDataUrl = await readFileAsDataUrl(file);
       uploadRefMutation.mutate({ id: charId, imageDataUrl });
@@ -101,7 +163,7 @@ export function CharacterStudioView() {
   return (
     <div className="space-y-6">
       <Surface className="overflow-hidden grid lg:grid-cols-12 items-stretch">
-        <div className="lg:col-span-8 p-6 space-y-3 flex flex-col justify-between">
+        <div className="lg:col-span-8 p-5 sm:p-6 space-y-3 flex flex-col justify-between">
           <div className="space-y-2">
             <div className="text-xs font-medium text-[#A78BFA]">
               Character Foundation · Phase 1
@@ -133,19 +195,38 @@ export function CharacterStudioView() {
         </div>
       </Surface>
 
+      {charactersQuery.isError ? (
+        <InlineBanner
+          tone="error"
+          title="Unable to load characters"
+          message={
+            charactersQuery.error instanceof Error
+              ? charactersQuery.error.message
+              : 'Failed to retrieve character profiles.'
+          }
+          action={
+            <Button variant="secondary" size="sm" onClick={() => void charactersQuery.refetch()}>
+              <RefreshCw className="w-3.5 h-3.5" />
+              Retry
+            </Button>
+          }
+        />
+      ) : null}
+
       {errorMsg ? (
         <InlineBanner tone="error" title="Character Studio Notice" message={errorMsg} />
       ) : null}
 
       {showForm ? (
-        <Surface className="p-6 space-y-5">
+        <Surface className="p-5 sm:p-6 space-y-5">
           <div className="space-y-2 pb-4 border-b border-white/[0.08]">
-            <label className="block text-xs font-medium text-[#C4B5FD]">
+            <label htmlFor="char-concept-seed" className="block text-xs font-medium text-[#C4B5FD]">
               Draft Character with Gemini (Optional)
             </label>
-            <div className="flex flex-wrap gap-3">
+            <div className="flex flex-col sm:flex-row gap-3">
               <Input
-                className="flex-1 min-w-[240px]"
+                id="char-concept-seed"
+                className="flex-1"
                 value={conceptSeed}
                 onChange={(e) => setConceptSeed(e.target.value)}
                 placeholder="e.g., Acoustic archivist wearing weathered waxed canvas coat in northern observatory"
@@ -164,20 +245,36 @@ export function CharacterStudioView() {
 
           <div className="grid sm:grid-cols-3 gap-4">
             <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-[#C4C4D4]">Character Name</label>
-              <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Soren Lind" />
+              <label htmlFor="char-name" className="block text-xs font-medium text-[#C4C4D4]">
+                Character Name
+              </label>
+              <Input
+                id="char-name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Soren Lind"
+              />
             </div>
             <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-[#C4C4D4]">Archetype</label>
+              <label htmlFor="char-archetype" className="block text-xs font-medium text-[#C4C4D4]">
+                Archetype
+              </label>
               <Input
+                id="char-archetype"
                 value={archetype}
                 onChange={(e) => setArchetype(e.target.value)}
                 placeholder="Field Archivist"
               />
             </div>
             <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-[#C4C4D4]">Project</label>
-              <Select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+              <label htmlFor="char-project" className="block text-xs font-medium text-[#C4C4D4]">
+                Project
+              </label>
+              <Select
+                id="char-project"
+                value={projectId}
+                onChange={(e) => setProjectId(e.target.value)}
+              >
                 <option value="">Unassigned</option>
                 {(projectsQuery.data?.projects ?? []).map((p) => (
                   <option key={p.id} value={p.id}>
@@ -190,8 +287,11 @@ export function CharacterStudioView() {
 
           <div className="grid sm:grid-cols-2 gap-4">
             <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-[#C4C4D4]">Character Bio</label>
+              <label htmlFor="char-bio" className="block text-xs font-medium text-[#C4C4D4]">
+                Character Bio
+              </label>
               <Textarea
+                id="char-bio"
                 rows={3}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
@@ -199,10 +299,11 @@ export function CharacterStudioView() {
               />
             </div>
             <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-[#C4C4D4]">
+              <label htmlFor="char-traits" className="block text-xs font-medium text-[#C4C4D4]">
                 Visual Traits & Wardrobe
               </label>
               <Textarea
+                id="char-traits"
                 rows={3}
                 value={visualTraits}
                 onChange={(e) => setVisualTraits(e.target.value)}
@@ -211,7 +312,7 @@ export function CharacterStudioView() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <Button
               type="button"
               variant="primary"
@@ -220,7 +321,12 @@ export function CharacterStudioView() {
             >
               {createMutation.isPending ? 'Saving...' : 'Save Character'}
             </Button>
-            <Button type="button" variant="ghost" onClick={() => setShowForm(false)}>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={createMutation.isPending}
+              onClick={() => setShowForm(false)}
+            >
               Cancel
             </Button>
           </div>
@@ -245,61 +351,219 @@ export function CharacterStudioView() {
         />
       ) : (
         <div className="grid md:grid-cols-2 gap-4">
-          {characters.map((char) => (
-            <Surface key={char.id} className="p-5 space-y-4">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h3 className="font-display text-lg font-semibold text-white">{char.name}</h3>
-                  <div className="text-xs text-[#84849A] tabular-nums">
-                    {char.archetype || 'Original'} · {char.references.length} refs ·{' '}
-                    {formatShortDate(char.createdAt)}
+          {characters.map((char) => {
+            const isUploading = uploadingCharId === char.id && uploadRefMutation.isPending;
+            return (
+              <Surface key={char.id} className="p-5 space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <h3 className="font-display text-lg font-semibold text-white truncate">
+                      {char.name}
+                    </h3>
+                    <div className="text-xs text-[#84849A] tabular-nums">
+                      {char.archetype || 'Original'} · {char.references.length} refs ·{' '}
+                      {formatShortDate(char.createdAt)}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setEditingChar(char)}
+                      title="Edit character"
+                      aria-label={`Edit ${char.name}`}
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={deleteMutation.isPending}
+                      onClick={() => setPendingDelete(char)}
+                      title="Delete character"
+                      aria-label={`Delete ${char.name}`}
+                    >
+                      <Trash2 className="w-4 h-4 text-[#FCA5A5]" />
+                    </Button>
                   </div>
                 </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => deleteMutation.mutate(char.id)}
-                  title="Delete character"
-                >
-                  <Trash2 className="w-4 h-4 text-[#FCA5A5]" />
-                </Button>
-              </div>
 
-              <p className="text-sm text-[#B4B4C6] leading-relaxed">
-                {char.description || 'No biography written yet.'}
-              </p>
+                <p className="text-sm text-[#B4B4C6] leading-relaxed">
+                  {char.description || 'No biography written yet.'}
+                </p>
 
-              {char.visualTraits ? (
-                <div className="text-xs text-[#9898AC] bg-[#101016] border border-white/[0.06] rounded-lg p-3 leading-relaxed">
-                  {char.visualTraits}
+                {char.visualTraits ? (
+                  <div className="text-xs text-[#9898AC] bg-[#101016] border border-white/[0.06] rounded-lg p-3 leading-relaxed">
+                    {char.visualTraits}
+                  </div>
+                ) : null}
+
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/[0.07]">
+                  {char.references.map((ref) => (
+                    <img
+                      key={ref.id}
+                      src={ref.publicUrl}
+                      alt={ref.caption || char.name}
+                      referrerPolicy="no-referrer"
+                      className="w-12 h-12 rounded-lg object-cover border border-white/10"
+                    />
+                  ))}
+                  <label
+                    className={`h-12 px-3 rounded-lg border border-dashed border-white/15 hover:border-[#A78BFA]/50 flex items-center gap-1.5 text-xs text-[#A2A2B6] ${
+                      isUploading ? 'opacity-50 pointer-events-none' : 'cursor-pointer'
+                    }`}
+                  >
+                    <Upload className="w-3.5 h-3.5 text-[#A78BFA]" />
+                    <span>{isUploading ? 'Uploading...' : 'Add Reference'}</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      disabled={uploadRefMutation.isPending}
+                      onChange={(e) => handleUploadForChar(char.id, e)}
+                      className="hidden"
+                    />
+                  </label>
                 </div>
-              ) : null}
-
-              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/[0.07]">
-                {char.references.map((ref) => (
-                  <img
-                    key={ref.id}
-                    src={ref.publicUrl}
-                    alt={ref.caption || char.name}
-                    referrerPolicy="no-referrer"
-                    className="w-12 h-12 rounded-lg object-cover border border-white/10"
-                  />
-                ))}
-                <label className="h-12 px-3 rounded-lg border border-dashed border-white/15 hover:border-[#A78BFA]/50 flex items-center gap-1.5 text-xs text-[#A2A2B6] cursor-pointer">
-                  <Upload className="w-3.5 h-3.5 text-[#A78BFA]" />
-                  <span>Add Reference</span>
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    onChange={(e) => handleUploadForChar(char.id, e)}
-                    className="hidden"
-                  />
-                </label>
-              </div>
-            </Surface>
-          ))}
+              </Surface>
+            );
+          })}
         </div>
       )}
+
+      {/* Edit Character Modal */}
+      {editingChar ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-char-title"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => {
+            if (!updateMutation.isPending) setEditingChar(null);
+          }}
+        >
+          <Surface className="w-full max-w-lg p-5 sm:p-6 max-h-[92dvh] overflow-y-auto shadow-2xl">
+            <div className="space-y-4" onClick={(e) => e.stopPropagation()}>
+              <div className="flex items-center justify-between gap-2">
+                <h3 id="edit-char-title" className="font-display text-lg font-semibold text-white">
+                  Edit Character Profile
+                </h3>
+                <button
+                  type="button"
+                  aria-label="Close edit character dialog"
+                  disabled={updateMutation.isPending}
+                  onClick={() => setEditingChar(null)}
+                  className="p-2 -mr-1 rounded-lg text-[#9898AC] hover:text-white hover:bg-white/[0.06] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label htmlFor="edit-char-name" className="block text-xs font-medium text-[#C4C4D4]">
+                    Character Name
+                  </label>
+                  <Input
+                    id="edit-char-name"
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="edit-char-arch" className="block text-xs font-medium text-[#C4C4D4]">
+                    Archetype
+                  </label>
+                  <Input
+                    id="edit-char-arch"
+                    value={editArchetype}
+                    onChange={(e) => setEditArchetype(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="edit-char-proj" className="block text-xs font-medium text-[#C4C4D4]">
+                  Assigned Project
+                </label>
+                <Select
+                  id="edit-char-proj"
+                  value={editProjectId}
+                  onChange={(e) => setEditProjectId(e.target.value)}
+                >
+                  <option value="">Unassigned</option>
+                  {(projectsQuery.data?.projects ?? []).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="edit-char-bio" className="block text-xs font-medium text-[#C4C4D4]">
+                  Character Bio
+                </label>
+                <Textarea
+                  id="edit-char-bio"
+                  rows={3}
+                  value={editDescription}
+                  onChange={(e) => setEditDescription(e.target.value)}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="edit-char-traits" className="block text-xs font-medium text-[#C4C4D4]">
+                  Visual Traits & Wardrobe
+                </label>
+                <Textarea
+                  id="edit-char-traits"
+                  rows={3}
+                  value={editVisualTraits}
+                  onChange={(e) => setEditVisualTraits(e.target.value)}
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-white/[0.08]">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={updateMutation.isPending}
+                  onClick={() => setEditingChar(null)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  disabled={!editName.trim() || updateMutation.isPending}
+                  onClick={() => updateMutation.mutate(editingChar.id)}
+                >
+                  {updateMutation.isPending ? 'Saving...' : 'Save Character'}
+                </Button>
+              </div>
+            </div>
+          </Surface>
+        </div>
+      ) : null}
+
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title="Delete Character Profile"
+        description={
+          pendingDelete
+            ? `Delete "${pendingDelete.name}" and remove its uploaded reference images? This action cannot be undone.`
+            : ''
+        }
+        confirmLabel="Delete Character"
+        isPending={deleteMutation.isPending}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={() => {
+          if (pendingDelete && !deleteMutation.isPending) {
+            deleteMutation.mutate(pendingDelete.id);
+          }
+        }}
+      />
     </div>
   );
 }
+

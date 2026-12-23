@@ -1,10 +1,11 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { avinnaApi } from '../lib/api-client.ts';
 import type { UserProfile } from '../shared/types.ts';
 
 interface AuthContextValue {
   user: UserProfile;
   setUser: (user: UserProfile) => void;
+  refreshProfile: () => Promise<void>;
 }
 
 const DEFAULT_STUDIO_USER: UserProfile = {
@@ -27,23 +28,21 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserProfile>(DEFAULT_STUDIO_USER);
 
-  useEffect(() => {
-    let active = true;
-    avinnaApi
-      .me()
-      .then((res) => {
-        if (active && res.user) setUser(res.user);
-      })
-      .catch(() => {
-        // Keep default workspace profile if initial profile sync fails
-      });
-    return () => {
-      active = false;
-    };
+  const refreshProfile = useCallback(async () => {
+    try {
+      const res = await avinnaApi.me();
+      if (res.user) setUser(res.user);
+    } catch {
+      // Keep default workspace profile if initial profile sync fails
+    }
   }, []);
 
+  useEffect(() => {
+    void refreshProfile();
+  }, [refreshProfile]);
+
   return (
-    <AuthContext.Provider value={{ user, setUser }}>
+    <AuthContext.Provider value={{ user, setUser, refreshProfile }}>
       {children}
     </AuthContext.Provider>
   );
@@ -54,3 +53,4 @@ export function useAuth(): AuthContextValue {
   if (!ctx) throw new Error('useAuth must be used inside AuthProvider.');
   return ctx;
 }
+

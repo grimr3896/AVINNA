@@ -57,8 +57,15 @@ async function startServer() {
 
   // Protected / signed asset delivery for local storage mode
   app.get('/api/assets/:encodedPath', async (req, res) => {
-    const encodedPath = String(req.params.encodedPath || '');
-    const storagePath = decodeURIComponent(encodedPath);
+    let storagePath: string;
+    try {
+      const encodedPath = String(req.params.encodedPath || '');
+      storagePath = decodeURIComponent(encodedPath);
+    } catch {
+      res.status(400).json({ error: 'Malformed asset path encoding.', code: 'INVALID_ASSET_PATH' });
+      return;
+    }
+
     const exp = typeof req.query.exp === 'string' ? req.query.exp : '';
     const sig = typeof req.query.sig === 'string' ? req.query.sig : '';
 
@@ -94,6 +101,10 @@ async function startServer() {
   app.use('/api/ai', aiRoutes);
   app.use('/api', studioRoutes);
 
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.', code: 'NOT_FOUND' });
+  });
+
   if (isProd) {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
@@ -108,6 +119,37 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
+  // Global error handler for malformed JSON, payload limits, and unexpected errors
+  app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+
+    if (err instanceof URIError) {
+      res.status(400).json({ error: 'Malformed URL parameter encoding.', code: 'INVALID_URL_ENCODING' });
+      return;
+    }
+
+    if (err instanceof SyntaxError && 'body' in err) {
+      res.status(400).json({ error: 'Malformed JSON request body.', code: 'INVALID_JSON' });
+      return;
+    }
+
+    const maybeErr = err as { type?: string; status?: number; message?: string } | null;
+    if (maybeErr?.type === 'entity.too.large' || maybeErr?.status === 413) {
+      res.status(413).json({ error: 'Request payload exceeds the 14MB limit.', code: 'PAYLOAD_TOO_LARGE' });
+      return;
+    }
+
+    console.error(`[avinna-server] Unhandled error on ${req.method} ${req.originalUrl}:`, err);
+    if (req.originalUrl.startsWith('/api')) {
+      res.status(500).json({ error: 'Internal server error.', code: 'INTERNAL_ERROR' });
+      return;
+    }
+    res.status(500).send('Internal server error.');
+  });
+
   app.listen(port, '0.0.0.0', () => {
     console.log(`AVINNA server listening on http://0.0.0.0:${port}`);
   });
@@ -117,3 +159,4 @@ startServer().catch((error) => {
   console.error('Failed to start AVINNA server:', error);
   process.exit(1);
 });
+

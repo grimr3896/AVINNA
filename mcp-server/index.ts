@@ -386,6 +386,27 @@ app.all('/mcp', async (req: Request, res: Response) => {
   }
 });
 
+app.use((err: unknown, _req: Request, res: Response, next: express.NextFunction) => {
+  if (res.headersSent) {
+    next(err);
+    return;
+  }
+  if (err instanceof SyntaxError && 'body' in err) {
+    res.status(400).json({
+      jsonrpc: '2.0',
+      error: { code: -32700, message: 'Parse error: invalid JSON payload.' },
+      id: null,
+    });
+    return;
+  }
+  res.status(500).json({
+    jsonrpc: '2.0',
+    error: { code: -32603, message: 'Internal MCP server error.' },
+    id: null,
+  });
+});
+
 app.listen(MCP_PORT, '0.0.0.0', () => {
   console.log(`AVINNA MCP server listening on http://0.0.0.0:${MCP_PORT}/mcp -> ${AVINNA_API_URL}`);
 });
+

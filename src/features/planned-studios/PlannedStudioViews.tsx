@@ -8,7 +8,7 @@ import {
   Surface,
   Textarea,
 } from '../../components/ui/primitives.tsx';
-import { avinnaApi } from '../../lib/api-client.ts';
+import { ApiError, avinnaApi } from '../../lib/api-client.ts';
 
 interface BriefResult {
   title: string;
@@ -31,30 +31,50 @@ function GeminiBriefPlanner({
   const [brief, setBrief] = useState('');
   const [format, setFormat] = useState(formats[0] ?? '');
   const [result, setResult] = useState<BriefResult | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<{
+    tone: 'error' | 'warning';
+    title: string;
+    message: string;
+  } | null>(null);
 
   const mutation = useMutation({
-    mutationFn: () => avinnaApi.generateCreativeBrief({ mode, brief, format }),
+    mutationFn: () => avinnaApi.generateCreativeBrief({ mode, brief: brief.trim(), format }),
     onSuccess: (res) => {
       setResult(res);
-      setErrorMsg(null);
+      setErrorState(null);
     },
     onError: (err) => {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to generate brief.');
+      if (err instanceof ApiError && err.code === 'QUOTA_EXHAUSTED') {
+        setErrorState({
+          tone: 'warning',
+          title: 'Free-Tier Quota Reached',
+          message: err.message,
+        });
+        return;
+      }
+      setErrorState({
+        tone: 'error',
+        title: 'Gemini Brief Error',
+        message: err instanceof Error ? err.message : 'Unable to generate brief.',
+      });
     },
   });
 
   return (
     <div className="space-y-4">
-      <Surface className="p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <Surface className="p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h3 className="font-display text-base font-semibold text-white">{heading}</h3>
             <p className="text-xs text-[#8E8EA4]">
               Active pre-production planning powered by Google Gemini free-tier intelligence.
             </p>
           </div>
-          <Select className="w-48" value={format} onChange={(e) => setFormat(e.target.value)}>
+          <Select
+            className="w-full sm:w-56"
+            value={format}
+            onChange={(e) => setFormat(e.target.value)}
+          >
             {formats.map((f) => (
               <option key={f} value={f}>
                 {f}
@@ -70,7 +90,13 @@ function GeminiBriefPlanner({
           placeholder={placeholder}
         />
 
-        {errorMsg ? <InlineBanner tone="error" title="Gemini Error" message={errorMsg} /> : null}
+        {errorState ? (
+          <InlineBanner
+            tone={errorState.tone}
+            title={errorState.title}
+            message={errorState.message}
+          />
+        ) : null}
 
         <Button
           variant="primary"

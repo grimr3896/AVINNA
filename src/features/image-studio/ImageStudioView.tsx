@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import {
   Button,
+  ConfirmDialog,
   EmptyState,
   InlineBanner,
   Input,
@@ -20,6 +21,7 @@ import {
   Surface,
   Textarea,
 } from '../../components/ui/primitives.tsx';
+import { useAuth } from '../../context/AuthContext.tsx';
 import { ApiError, avinnaApi } from '../../lib/api-client.ts';
 import { formatDurationMs, readFileAsDataUrl } from '../../lib/utils.ts';
 import type { GenerationRecord } from '../../shared/types.ts';
@@ -38,19 +40,25 @@ export function ImageStudioView({
   seedRequest?: ImageStudioSeedPrompt | null;
 }) {
   const queryClient = useQueryClient();
+  const { user } = useAuth();
 
   const [prompt, setPrompt] = useState(seedRequest?.prompt ?? '');
   const [enhancedPrompt, setEnhancedPrompt] = useState('');
   const [creativeNotes, setCreativeNotes] = useState('');
   const [negativePrompt, setNegativePrompt] = useState(seedRequest?.negativePrompt ?? '');
   const [selectedModelId, setSelectedModelId] = useState<string>(seedRequest?.modelId ?? 'auto');
-  const [aspectRatio, setAspectRatio] = useState<string>(seedRequest?.aspectRatio ?? '1:1');
-  const [resolution, setResolution] = useState<string>('1024x1024');
+  const [aspectRatio, setAspectRatio] = useState<string>(
+    seedRequest?.aspectRatio ?? user.preferences.defaultAspectRatio ?? '1:1',
+  );
+  const [resolution, setResolution] = useState<string>(
+    user.preferences.defaultResolution ?? '1024x1024',
+  );
   const [projectId, setProjectId] = useState<string>(seedRequest?.projectId ?? '');
   const [seedInput, setSeedInput] = useState<string>('');
   const [referenceDataUrl, setReferenceDataUrl] = useState<string | null>(null);
   const [referenceAnalysis, setReferenceAnalysis] = useState<string | null>(null);
   const [activeGeneration, setActiveGeneration] = useState<GenerationRecord | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<GenerationRecord | null>(null);
   const [feedbackError, setFeedbackError] = useState<{
     title: string;
     message: string;
@@ -64,8 +72,11 @@ export function ImageStudioView({
       if (seedRequest.aspectRatio) setAspectRatio(seedRequest.aspectRatio);
       if (seedRequest.modelId) setSelectedModelId(seedRequest.modelId);
       if (seedRequest.projectId) setProjectId(seedRequest.projectId);
+    } else {
+      setAspectRatio(user.preferences.defaultAspectRatio || '1:1');
+      setResolution(user.preferences.defaultResolution || '1024x1024');
     }
-  }, [seedRequest]);
+  }, [seedRequest, user.preferences.defaultAspectRatio, user.preferences.defaultResolution]);
 
   const modelsQuery = useQuery({
     queryKey: ['ai', 'models'],
@@ -131,7 +142,10 @@ export function ImageStudioView({
     onError: (err) => {
       const apiErr = err instanceof ApiError ? err : null;
       setFeedbackError({
-        title: apiErr?.code === 'QUOTA_EXHAUSTED' ? 'Gemini Free Quota Exhausted' : 'Prompt Enhancement Unavailable',
+        title:
+          apiErr?.code === 'QUOTA_EXHAUSTED'
+            ? 'Gemini Free Quota Exhausted'
+            : 'Prompt Enhancement Unavailable',
         message: err instanceof Error ? err.message : 'Unable to enhance prompt.',
         tone: apiErr?.code === 'QUOTA_EXHAUSTED' ? 'warning' : 'error',
       });
@@ -161,14 +175,19 @@ export function ImageStudioView({
   });
 
   const generateMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (override?: {
+      prompt?: string;
+      negativePrompt?: string;
+      aspectRatio?: string;
+      resolution?: string;
+    }) =>
       avinnaApi.generateImage({
-        prompt: prompt.trim(),
-        enhancedPrompt: enhancedPrompt.trim() || null,
-        negativePrompt: negativePrompt.trim() || null,
+        prompt: (override?.prompt ?? prompt).trim(),
+        enhancedPrompt: override ? null : enhancedPrompt.trim() || null,
+        negativePrompt: (override?.negativePrompt ?? negativePrompt).trim() || null,
         modelId: selectedModelId,
-        aspectRatio,
-        resolution,
+        aspectRatio: override?.aspectRatio ?? aspectRatio,
+        resolution: override?.resolution ?? resolution,
         projectId: projectId || null,
         seed: seedInput.trim() ? Number(seedInput.trim()) : undefined,
         referenceImageDataUrl: referenceDataUrl,
@@ -199,10 +218,18 @@ export function ImageStudioView({
   const favoriteMutation = useMutation({
     mutationFn: avinnaApi.toggleFavorite,
     onSuccess: async (res, id) => {
+      setFeedbackError(null);
       if (activeGeneration?.id === id) {
         setActiveGeneration({ ...activeGeneration, isFavorite: res.isFavorite });
       }
       await queryClient.invalidateQueries({ queryKey: ['generations'] });
+    },
+    onError: (err) => {
+      setFeedbackError({
+        title: 'Favorite Update Failed',
+        message: err instanceof Error ? err.message : 'Unable to update favorite state.',
+        tone: 'error',
+      });
     },
   });
 
@@ -210,18 +237,36 @@ export function ImageStudioView({
     mutationFn: ({ id, targetProjectId }: { id: string; targetProjectId: string | null }) =>
       avinnaApi.assignGenerationProject(id, targetProjectId),
     onSuccess: async (res) => {
+      setFeedbackError(null);
       setActiveGeneration(res.generation);
       await queryClient.invalidateQueries({ queryKey: ['generations'] });
       await queryClient.invalidateQueries({ queryKey: ['projects'] });
+    },
+    onError: (err) => {
+      setFeedbackError({
+        title: 'Project Assignment Failed',
+        message: err instanceof Error ? err.message : 'Unable to assign asset to project.',
+        tone: 'error',
+      });
     },
   });
 
   const deleteMutation = useMutation({
     mutationFn: avinnaApi.deleteGeneration,
     onSuccess: async (_res, id) => {
+      setPendingDelete(null);
+      setFeedbackError(null);
       if (activeGeneration?.id === id) setActiveGeneration(null);
       await queryClient.invalidateQueries({ queryKey: ['generations'] });
       await queryClient.invalidateQueries({ queryKey: ['projects'] });
+    },
+    onError: (err) => {
+      setPendingDelete(null);
+      setFeedbackError({
+        title: 'Delete Failed',
+        message: err instanceof Error ? err.message : 'Unable to delete generation.',
+        tone: 'error',
+      });
     },
   });
 
@@ -250,11 +295,31 @@ export function ImageStudioView({
 
   return (
     <div className="space-y-6">
-      {!providersQuery.isLoading && !anyImageProviderReady ? (
+      {!providersQuery.isLoading && !providersQuery.isError && !anyImageProviderReady ? (
         <InlineBanner
           tone="warning"
           title="Image Provider Secrets Not Configured"
           message="Cloudflare Workers AI (CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN) or Hugging Face (HUGGINGFACE_API_TOKEN) must be configured in server Secrets to render images. Gemini Prompt Enhancement is ready to use now."
+        />
+      ) : null}
+
+      {modelsQuery.isError || providersQuery.isError ? (
+        <InlineBanner
+          tone="error"
+          title="AI Registry Connection Issue"
+          message="Could not load registered image models or provider readiness."
+          action={
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                void modelsQuery.refetch();
+                void providersQuery.refetch();
+              }}
+            >
+              Retry
+            </Button>
+          }
         />
       ) : null}
 
@@ -268,10 +333,12 @@ export function ImageStudioView({
 
       <div className="grid xl:grid-cols-12 gap-6 items-start">
         {/* Left Control Console */}
-        <Surface className="xl:col-span-5 p-5 sm:p-6 space-y-5">
+        <Surface className="xl:col-span-5 p-4 sm:p-6 space-y-5">
           <div className="space-y-2">
-            <div className="flex items-center justify-between gap-3">
-              <label className="text-xs font-medium text-[#C4C4D4]">Creative Prompt</label>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor="studio-creative-prompt" className="text-xs font-medium text-[#C4C4D4]">
+                Creative Prompt
+              </label>
               <Button
                 type="button"
                 variant="ghost"
@@ -284,6 +351,7 @@ export function ImageStudioView({
               </Button>
             </div>
             <Textarea
+              id="studio-creative-prompt"
               rows={4}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
@@ -294,7 +362,7 @@ export function ImageStudioView({
           {enhancedPrompt ? (
             <div className="space-y-2 pt-1 border-t border-white/[0.07]">
               <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-medium text-[#C4B5FD]">
+                <label htmlFor="studio-enhanced-prompt" className="text-xs font-medium text-[#C4B5FD]">
                   Gemini Enhanced Prompt
                 </label>
                 <button
@@ -309,6 +377,7 @@ export function ImageStudioView({
                 </button>
               </div>
               <Textarea
+                id="studio-enhanced-prompt"
                 rows={3}
                 value={enhancedPrompt}
                 onChange={(e) => setEnhancedPrompt(e.target.value)}
@@ -321,12 +390,15 @@ export function ImageStudioView({
 
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <label className="text-xs font-medium text-[#C4C4D4]">Negative Prompt</label>
+              <label htmlFor="studio-negative-prompt" className="text-xs font-medium text-[#C4C4D4]">
+                Negative Prompt
+              </label>
               {selectedModel && !selectedModel.supportsNegativePrompt ? (
                 <span className="text-[11px] text-[#7A7A90]">Ignored by selected model</span>
               ) : null}
             </div>
             <Input
+              id="studio-negative-prompt"
               value={negativePrompt}
               onChange={(e) => setNegativePrompt(e.target.value)}
               placeholder="blurry, distorted proportions, watermark, text overlay"
@@ -336,26 +408,27 @@ export function ImageStudioView({
           {/* Reference Image Upload */}
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <label className="text-xs font-medium text-[#C4C4D4]">
+              <span className="text-xs font-medium text-[#C4C4D4]">
                 Reference Image (Optional)
-              </label>
+              </span>
               {referenceDataUrl ? (
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() => analyzeRefMutation.mutate(referenceDataUrl)}
                     disabled={analyzeRefMutation.isPending}
-                    className="text-xs text-[#C4B5FD] hover:text-white cursor-pointer"
+                    className="text-xs text-[#C4B5FD] hover:text-white cursor-pointer disabled:opacity-45"
                   >
                     {analyzeRefMutation.isPending ? 'Analyzing...' : 'Describe with Gemini'}
                   </button>
                   <button
                     type="button"
+                    aria-label="Remove reference image"
                     onClick={() => {
                       setReferenceDataUrl(null);
                       setReferenceAnalysis(null);
                     }}
-                    className="text-xs text-[#84849A] hover:text-white cursor-pointer"
+                    className="p-1 text-[#84849A] hover:text-white cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -378,8 +451,8 @@ export function ImageStudioView({
                 </div>
               </div>
             ) : (
-              <label className="flex items-center justify-center gap-2 h-16 rounded-lg border border-dashed border-white/15 bg-[#101016] hover:border-[#A78BFA]/50 transition-colors cursor-pointer text-xs text-[#9898AC]">
-                <Upload className="w-4 h-4 text-[#A78BFA]" />
+              <label className="flex items-center justify-center gap-2 min-h-[64px] px-3 py-2 rounded-lg border border-dashed border-white/15 bg-[#101016] hover:border-[#A78BFA]/50 transition-colors cursor-pointer text-xs text-[#9898AC] text-center">
+                <Upload className="w-4 h-4 text-[#A78BFA] shrink-0" />
                 <span>Upload PNG, JPEG, or WEBP reference (max 8MB)</span>
                 <input
                   type="file"
@@ -394,8 +467,11 @@ export function ImageStudioView({
           {/* Model & Routing Parameters */}
           <div className="grid sm:grid-cols-2 gap-4">
             <div className="space-y-1.5 sm:col-span-2">
-              <label className="block text-xs font-medium text-[#C4C4D4]">Model Selection</label>
+              <label htmlFor="studio-model-select" className="block text-xs font-medium text-[#C4C4D4]">
+                Model Selection
+              </label>
               <Select
+                id="studio-model-select"
                 value={selectedModelId}
                 onChange={(e) => setSelectedModelId(e.target.value)}
               >
@@ -409,8 +485,14 @@ export function ImageStudioView({
             </div>
 
             <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-[#C4C4D4]">Aspect Ratio</label>
-              <Select value={aspectRatio} onChange={(e) => setAspectRatio(e.target.value)}>
+              <label htmlFor="studio-aspect-select" className="block text-xs font-medium text-[#C4C4D4]">
+                Aspect Ratio
+              </label>
+              <Select
+                id="studio-aspect-select"
+                value={aspectRatio}
+                onChange={(e) => setAspectRatio(e.target.value)}
+              >
                 {availableAspectRatios.map((ratio) => (
                   <option key={ratio} value={ratio}>
                     {ratio}
@@ -420,8 +502,14 @@ export function ImageStudioView({
             </div>
 
             <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-[#C4C4D4]">Resolution</label>
-              <Select value={resolution} onChange={(e) => setResolution(e.target.value)}>
+              <label htmlFor="studio-res-select" className="block text-xs font-medium text-[#C4C4D4]">
+                Resolution
+              </label>
+              <Select
+                id="studio-res-select"
+                value={resolution}
+                onChange={(e) => setResolution(e.target.value)}
+              >
                 {availableResolutions.map((resOpt) => (
                   <option key={resOpt} value={resOpt}>
                     {resOpt}
@@ -431,8 +519,14 @@ export function ImageStudioView({
             </div>
 
             <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-[#C4C4D4]">Project</label>
-              <Select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+              <label htmlFor="studio-project-select" className="block text-xs font-medium text-[#C4C4D4]">
+                Project
+              </label>
+              <Select
+                id="studio-project-select"
+                value={projectId}
+                onChange={(e) => setProjectId(e.target.value)}
+              >
                 <option value="">Unassigned</option>
                 {(projectsQuery.data?.projects ?? []).map((p) => (
                   <option key={p.id} value={p.id}>
@@ -443,8 +537,11 @@ export function ImageStudioView({
             </div>
 
             <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-[#C4C4D4]">Seed (Optional)</label>
+              <label htmlFor="studio-seed-input" className="block text-xs font-medium text-[#C4C4D4]">
+                Seed (Optional)
+              </label>
               <Input
+                id="studio-seed-input"
                 type="number"
                 min={0}
                 value={seedInput}
@@ -459,7 +556,7 @@ export function ImageStudioView({
             variant="primary"
             className="w-full"
             disabled={prompt.trim().length < 2 || generateMutation.isPending}
-            onClick={() => generateMutation.mutate()}
+            onClick={() => generateMutation.mutate(undefined)}
           >
             <ImageIcon className="w-4 h-4" />
             {generateMutation.isPending ? 'Generating Image...' : 'Generate Image'}
@@ -469,7 +566,7 @@ export function ImageStudioView({
         {/* Right Canvas Preview + History */}
         <div className="xl:col-span-7 space-y-6">
           <Surface className="overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
               <div className="text-xs text-[#9E9EB2] tabular-nums">
                 {generateMutation.isPending
                   ? 'Routing request through Avinna AI Engine...'
@@ -481,12 +578,14 @@ export function ImageStudioView({
               </div>
 
               {displayedGeneration ? (
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                   <Button
                     variant="ghost"
                     size="sm"
+                    disabled={favoriteMutation.isPending}
                     onClick={() => favoriteMutation.mutate(displayedGeneration.id)}
                     title="Toggle Favorite"
+                    aria-label="Toggle Favorite"
                   >
                     <Heart
                       className={`w-4 h-4 ${
@@ -499,14 +598,21 @@ export function ImageStudioView({
                   <Button
                     variant="ghost"
                     size="sm"
+                    disabled={generateMutation.isPending}
                     onClick={() => {
                       setPrompt(displayedGeneration.prompt);
                       setNegativePrompt(displayedGeneration.negativePrompt ?? '');
                       setAspectRatio(displayedGeneration.aspectRatio);
                       setResolution(displayedGeneration.resolution);
-                      generateMutation.mutate();
+                      generateMutation.mutate({
+                        prompt: displayedGeneration.prompt,
+                        negativePrompt: displayedGeneration.negativePrompt ?? '',
+                        aspectRatio: displayedGeneration.aspectRatio,
+                        resolution: displayedGeneration.resolution,
+                      });
                     }}
                     title="Regenerate"
+                    aria-label="Regenerate prompt"
                   >
                     <RefreshCw className="w-4 h-4" />
                   </Button>
@@ -514,7 +620,7 @@ export function ImageStudioView({
                     <a
                       href={displayedAsset.publicUrl}
                       download={`avinna_${displayedGeneration.id}.png`}
-                      className="inline-flex items-center justify-center h-9 px-3.5 rounded-lg text-xs font-medium bg-[#1B1B24] text-[#F4F4F8] hover:bg-[#242430] border border-white/10 gap-1.5"
+                      className="inline-flex items-center justify-center min-h-[38px] sm:min-h-[36px] h-9 px-3.5 rounded-lg text-xs font-medium bg-[#1B1B24] text-[#F4F4F8] hover:bg-[#242430] border border-white/10 gap-1.5"
                     >
                       <Download className="w-3.5 h-3.5" />
                       Download
@@ -523,8 +629,10 @@ export function ImageStudioView({
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => deleteMutation.mutate(displayedGeneration.id)}
+                    disabled={deleteMutation.isPending}
+                    onClick={() => setPendingDelete(displayedGeneration)}
                     title="Delete generation"
+                    aria-label="Delete generation"
                   >
                     <Trash2 className="w-4 h-4 text-[#FCA5A5]" />
                   </Button>
@@ -532,10 +640,10 @@ export function ImageStudioView({
               ) : null}
             </div>
 
-            <div className="min-h-[380px] bg-[#0E0E14] flex items-center justify-center p-4">
+            <div className="min-h-[300px] sm:min-h-[380px] bg-[#0E0E14] flex items-center justify-center p-4">
               {generateMutation.isPending ? (
                 <div className="w-full max-w-md space-y-3 text-center">
-                  <Skeleton className="h-72 w-full" />
+                  <Skeleton className="h-64 sm:h-72 w-full" />
                   <p className="text-xs text-[#9898AC]">
                     Submitting request and storing output asset...
                   </p>
@@ -545,10 +653,10 @@ export function ImageStudioView({
                   src={displayedAsset.publicUrl}
                   alt={displayedGeneration?.prompt || 'Generated image'}
                   referrerPolicy="no-referrer"
-                  className="max-h-[540px] w-auto rounded-lg object-contain"
+                  className="max-h-[480px] sm:max-h-[540px] w-auto rounded-lg object-contain"
                 />
               ) : displayedGeneration?.status === 'failed' ? (
-                <div className="max-w-md text-center space-y-2 p-6">
+                <div className="max-w-md text-center space-y-2 p-4 sm:p-6">
                   <div className="text-sm font-medium text-[#FCA5A5]">
                     {displayedGeneration.errorCode || 'Generation Failed'}
                   </div>
@@ -557,7 +665,7 @@ export function ImageStudioView({
                   </p>
                 </div>
               ) : (
-                <div className="max-w-sm text-center space-y-2 p-8">
+                <div className="max-w-sm text-center space-y-2 p-6 sm:p-8">
                   <ImageIcon className="w-8 h-8 text-[#6E6E82] mx-auto" />
                   <div className="text-sm font-medium text-white">Ready to Generate</div>
                   <p className="text-xs text-[#84849A] leading-relaxed">
@@ -569,14 +677,18 @@ export function ImageStudioView({
             </div>
 
             {displayedGeneration ? (
-              <div className="px-5 py-4 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-4">
+              <div className="px-4 sm:px-5 py-4 border-t border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
                 <p className="text-xs text-[#B4B4C6] line-clamp-2 max-w-xl">
                   {displayedGeneration.enhancedPrompt || displayedGeneration.prompt}
                 </p>
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className="text-xs text-[#7A7A90]">Project:</span>
+                  <label htmlFor="canvas-assign-project" className="text-xs text-[#7A7A90]">
+                    Project:
+                  </label>
                   <Select
-                    className="h-8 w-44 text-xs"
+                    id="canvas-assign-project"
+                    className="h-9 sm:w-44 text-xs"
+                    disabled={assignProjectMutation.isPending}
                     value={displayedGeneration.projectId ?? ''}
                     onChange={(e) =>
                       assignProjectMutation.mutate({
@@ -603,12 +715,23 @@ export function ImageStudioView({
               Recent Studio History
             </h3>
             {historyQuery.isLoading ? (
-              <div className="grid grid-cols-3 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <Skeleton className="aspect-square" />
                 <Skeleton className="aspect-square" />
                 <Skeleton className="aspect-square" />
                 <Skeleton className="aspect-square" />
               </div>
+            ) : historyQuery.isError ? (
+              <InlineBanner
+                tone="error"
+                title="Unable to load generation history"
+                message="Could not retrieve recent studio history."
+                action={
+                  <Button variant="secondary" size="sm" onClick={() => void historyQuery.refetch()}>
+                    Retry
+                  </Button>
+                }
+              />
             ) : history.length === 0 ? (
               <EmptyState
                 icon={<ImageIcon className="w-5 h-5" />}
@@ -656,6 +779,21 @@ export function ImageStudioView({
           </div>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title="Delete Generation"
+        description="Delete this generation and any stored output image? This action cannot be undone."
+        confirmLabel="Delete Asset"
+        isPending={deleteMutation.isPending}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={() => {
+          if (pendingDelete && !deleteMutation.isPending) {
+            deleteMutation.mutate(pendingDelete.id);
+          }
+        }}
+      />
     </div>
   );
 }
+
